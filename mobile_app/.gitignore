@@ -1,0 +1,19 @@
+# Flutter / Dart ignores
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+
+# Un-ignore Flutter's source lib/ directory (overriding root Python lib/ ignore)
+!lib/
+!lib/**
+
+# Un-ignore bundled offline TFLite sound classifier model (overriding root *.tflite ignore)
+!assets/models/
+!assets/models/sound_classifier.tflite
+
+# Android specific
+android/.gradle/
+android/local.properties
+android/app/build/

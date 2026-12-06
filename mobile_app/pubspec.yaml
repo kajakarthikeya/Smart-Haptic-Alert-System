@@ -1,0 +1,31 @@
+name: mobile_app
+description: "AI-Based Context-Aware Mobile Assistive System for Hearing-Impaired Individuals Using Adaptive Haptic Feedback"
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.0.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_foreground_task: ^11.0.3
+  intl: ^0.20.3
+  permission_handler: 11.3.1
+  provider: ^6.1.5+1
+  record: ^7.1.2
+  shared_preferences: ^2.5.6
+  tflite_flutter: ^0.12.1
+  vibration: ^3.2.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/icon/
+    - assets/labels/
+    - assets/models/

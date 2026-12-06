@@ -1,0 +1,347 @@
+{
+  "overall_metrics": {
+    "accuracy": 0.8,
+    "test_loss": 1.248692060153164,
+    "macro_avg": {
+      "precision": 0.7,
+      "recall": 0.8,
+      "f1_score": 0.7333
+    },
+    "weighted_avg": {
+      "precision": 0.7,
+      "recall": 0.8,
+      "f1_score": 0.7333
+    }
+  },
+  "per_class_metrics": {
+    "ambulance": {
+      "class_id": 0,
+      "precision": 0.5,
+      "recall": 1.0,
+      "f1_score": 0.6667,
+      "support": 1,
+      "accuracy": 0.8
+    },
+    "car_horn": {
+      "class_id": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "support": 1,
+      "accuracy": 1.0
+    },
+    "fire_alarm": {
+      "class_id": 2,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "support": 1,
+      "accuracy": 1.0
+    },
+    "doorbell": {
+      "class_id": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "support": 1,
+      "accuracy": 1.0
+    },
+    "dog_bark": {
+      "class_id": 4,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1_score": 0.0,
+      "support": 1,
+      "accuracy": 0.8
+    }
+  },
+  "confusion_matrix": {
+    "raw_matrix": [
+      [
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        1,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      [
+        1,
+        0,
+        0,
+        0,
+        0
+      ]
+    ],
+    "normalized_matrix": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "classes": [
+      "ambulance",
+      "car_horn",
+      "fire_alarm",
+      "doorbell",
+      "dog_bark"
+    ],
+    "payload": {
+      "raw_matrix": [
+        [
+          1,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          1,
+          0
+        ],
+        [
+          1,
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      "normalized_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "structured_counts": {
+        "ambulance": {
+          "ambulance": 1,
+          "car_horn": 0,
+          "fire_alarm": 0,
+          "doorbell": 0,
+          "dog_bark": 0
+        },
+        "car_horn": {
+          "ambulance": 0,
+          "car_horn": 1,
+          "fire_alarm": 0,
+          "doorbell": 0,
+          "dog_bark": 0
+        },
+        "fire_alarm": {
+          "ambulance": 0,
+          "car_horn": 0,
+          "fire_alarm": 1,
+          "doorbell": 0,
+          "dog_bark": 0
+        },
+        "doorbell": {
+          "ambulance": 0,
+          "car_horn": 0,
+          "fire_alarm": 0,
+          "doorbell": 1,
+          "dog_bark": 0
+        },
+        "dog_bark": {
+          "ambulance": 1,
+          "car_horn": 0,
+          "fire_alarm": 0,
+          "doorbell": 0,
+          "dog_bark": 0
+        }
+      },
+      "structured_normalized": {
+        "ambulance": {
+          "ambulance": 1.0,
+          "car_horn": 0.0,
+          "fire_alarm": 0.0,
+          "doorbell": 0.0,
+          "dog_bark": 0.0
+        },
+        "car_horn": {
+          "ambulance": 0.0,
+          "car_horn": 1.0,
+          "fire_alarm": 0.0,
+          "doorbell": 0.0,
+          "dog_bark": 0.0
+        },
+        "fire_alarm": {
+          "ambulance": 0.0,
+          "car_horn": 0.0,
+          "fire_alarm": 1.0,
+          "doorbell": 0.0,
+          "dog_bark": 0.0
+        },
+        "doorbell": {
+          "ambulance": 0.0,
+          "car_horn": 0.0,
+          "fire_alarm": 0.0,
+          "doorbell": 1.0,
+          "dog_bark": 0.0
+        },
+        "dog_bark": {
+          "ambulance": 1.0,
+          "car_horn": 0.0,
+          "fire_alarm": 0.0,
+          "doorbell": 0.0,
+          "dog_bark": 0.0
+        }
+      },
+      "class_order": [
+        "ambulance",
+        "car_horn",
+        "fire_alarm",
+        "doorbell",
+        "dog_bark"
+      ]
+    }
+  },
+  "confidence_summary": {
+    "total_samples": 5,
+    "correct_count": 4,
+    "misclassified_count": 1,
+    "overall_mean": 0.3013,
+    "overall_std": 0.0685,
+    "overall_min": 0.2349,
+    "overall_max": 0.4277,
+    "correct_mean": 0.303,
+    "misclassified_mean": 0.2946,
+    "low_confidence_threshold": 0.5,
+    "low_confidence_count": 5
+  },
+  "misclassifications_count": 1,
+  "model_info": {
+    "model_path": "D:\\CONTAINERS\\PROJECTS\\Smart-Haptic-Alert-System\\app\\ai\\models\\sound_classifier_best.keras",
+    "architecture": "CNNSoundClassifier",
+    "total_parameters": 111237,
+    "input_shape": [
+      null,
+      184,
+      173,
+      1
+    ]
+  },
+  "dataset_info": {
+    "test_samples_count": 5,
+    "feature_shape": [
+      5,
+      184,
+      173,
+      1
+    ],
+    "classes": [
+      "ambulance",
+      "car_horn",
+      "fire_alarm",
+      "doorbell",
+      "dog_bark"
+    ],
+    "ground_truth_counts": {
+      "ambulance": 1,
+      "car_horn": 1,
+      "fire_alarm": 1,
+      "doorbell": 1,
+      "dog_bark": 1
+    }
+  },
+  "timestamp": "2026-09-05T06:29:28.847359+00:00"
+}

@@ -44,8 +44,13 @@ app.add_middleware(
 # Include REST API routes
 app.include_router(api_router)
 
-# Mount static web frontend files
-WEB_DIR = Config.paths.base_dir / "app" / "web"
+# Mount static web frontend files (Checks dedicated frontend/ first, fallbacks to app/web)
+FRONTEND_CANDIDATES = [
+    Config.paths.base_dir / "frontend",
+    Config.paths.base_dir.parent / "frontend",
+    Config.paths.base_dir / "app" / "web",
+]
+WEB_DIR = next((d for d in FRONTEND_CANDIDATES if (d / "index.html").exists()), FRONTEND_CANDIDATES[0])
 if WEB_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
 
@@ -58,6 +63,7 @@ async def serve_dashboard():
     if index_file.exists():
         return FileResponse(str(index_file))
     return {"message": "Smart Haptic Alert System API is running. Web assets not found."}
+
 
 
 def print_banner() -> None:

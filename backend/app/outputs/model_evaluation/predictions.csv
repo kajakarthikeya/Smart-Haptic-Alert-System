@@ -1,0 +1,6 @@
+sample_id,sample_index,true_label_id,true_class,predicted_label_id,predicted_class,confidence,is_correct,prob_ambulance,prob_car_horn,prob_fire_alarm,prob_doorbell,prob_dog_bark
+test_sample_000,0,2,fire_alarm,2,fire_alarm,0.4277,True,0.0401,0.2879,0.4277,0.1799,0.0644
+test_sample_001,1,0,ambulance,0,ambulance,0.2349,True,0.2349,0.1856,0.1616,0.2152,0.2027
+test_sample_002,2,4,dog_bark,0,ambulance,0.2946,False,0.2946,0.1365,0.136,0.1737,0.2592
+test_sample_003,3,1,car_horn,1,car_horn,0.3029,True,0.0813,0.3029,0.2856,0.2212,0.109
+test_sample_004,4,3,doorbell,3,doorbell,0.2464,True,0.1547,0.2402,0.1992,0.2464,0.1595

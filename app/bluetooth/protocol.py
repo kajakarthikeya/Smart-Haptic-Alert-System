@@ -68,3 +68,19 @@ class HapticPacketSerializer:
         # Pack format: >HBBH (Big-endian: uint16, uint8, uint8, uint16)
         payload = struct.pack(">HBBH", alert_hash, priority.value, pattern.value, duration)
         return payload
+
+    @classmethod
+    def decode(cls, data: bytes) -> HapticPacket:
+        """Decodes 6-byte binary BLE payload into a HapticPacket.
+
+        Args:
+            data: 6-byte binary payload.
+
+        Returns:
+            HapticPacket instance with unpacked fields.
+        """
+        if len(data) != 6:
+            raise ValueError(f"Invalid packet size: expected 6 bytes, got {len(data)}")
+        alert_hash, priority, pattern, duration = struct.unpack(">HBBH", data)
+        return HapticPacket(alert_hash, priority, pattern, duration)
+
