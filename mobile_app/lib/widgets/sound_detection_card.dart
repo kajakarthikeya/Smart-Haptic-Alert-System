@@ -37,6 +37,7 @@ class SoundDetectionCard extends StatelessWidget {
               const SizedBox(height: 12),
               Text(
                 'No Sound Detected Yet',
+                textAlign: TextAlign.center,
                 style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.bold,
                 ),
@@ -76,45 +77,56 @@ class SoundDetectionCard extends StatelessWidget {
           children: [
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: d.priority.color.withValues(alpha: 0.15),
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(
-                        category.icon,
-                        color: d.priority.color,
-                        size: 28,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'LAST DETECTED SOUND',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 1.0,
-                            color: isDark ? Colors.grey[400] : Colors.grey[600],
-                          ),
+                Expanded(
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: d.priority.color.withValues(alpha: 0.15),
+                          shape: BoxShape.circle,
                         ),
-                        Text(
-                          d.soundLabel,
-                          style: theme.textTheme.titleLarge?.copyWith(
-                            fontWeight: FontWeight.w800,
-                          ),
+                        child: Icon(
+                          category.icon,
+                          color: d.priority.color,
+                          size: 26,
                         ),
-                      ],
-                    ),
-                  ],
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'LAST DETECTED SOUND',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.8,
+                                color: isDark ? Colors.grey[400] : Colors.grey[600],
+                              ),
+                            ),
+                            Text(
+                              d.soundLabel,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                PriorityIndicator(priority: d.priority),
+                const SizedBox(width: 8),
+                PriorityIndicator(priority: d.priority, fontSize: 11),
               ],
             ),
             const SizedBox(height: 16),
@@ -123,10 +135,15 @@ class SoundDetectionCard extends StatelessWidget {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  'AI Confidence:',
-                  style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                Expanded(
+                  child: Text(
+                    'AI Confidence:',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                  ),
                 ),
+                const SizedBox(width: 8),
                 Text(
                   '${(d.confidence * 100).toStringAsFixed(1)}%',
                   style: theme.textTheme.bodyMedium?.copyWith(
@@ -147,38 +164,58 @@ class SoundDetectionCard extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 14),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Row(
-                  children: [
-                    Icon(Icons.schedule_rounded, size: 16, color: Colors.grey[500]),
-                    const SizedBox(width: 6),
-                    Text(
-                      timeStr,
-                      style: TextStyle(fontSize: 13, color: Colors.grey[500]),
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12,
+                runSpacing: 6,
+                children: [
+                  Text.rich(
+                    TextSpan(
+                      children: [
+                        WidgetSpan(
+                          alignment: PlaceholderAlignment.middle,
+                          child: Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: Icon(Icons.schedule_rounded, size: 16, color: Colors.grey[500]),
+                          ),
+                        ),
+                        TextSpan(
+                          text: timeStr,
+                          style: TextStyle(fontSize: 13, color: Colors.grey[500]),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-                Row(
-                  children: [
-                    Icon(
-                      d.vibrationTriggered ? Icons.vibration_rounded : Icons.notifications_off_rounded,
-                      size: 16,
-                      color: d.vibrationTriggered ? const Color(0xFF10B981) : Colors.grey[500],
+                  ),
+                  Text.rich(
+                    TextSpan(
+                      children: [
+                        WidgetSpan(
+                          alignment: PlaceholderAlignment.middle,
+                          child: Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: Icon(
+                              d.vibrationTriggered ? Icons.vibration_rounded : Icons.notifications_off_rounded,
+                              size: 16,
+                              color: d.vibrationTriggered ? const Color(0xFF10B981) : Colors.grey[500],
+                            ),
+                          ),
+                        ),
+                        TextSpan(
+                          text: d.vibrationTriggered ? 'Vibrated' : 'No Vibration',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: d.vibrationTriggered ? const Color(0xFF10B981) : Colors.grey[500],
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 6),
-                    Text(
-                      d.vibrationTriggered ? 'Vibrated' : 'Silent',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: d.vibrationTriggered ? const Color(0xFF10B981) : Colors.grey[500],
-                      ),
-                    ),
-                  ],
-                ),
-              ],
+                  ),
+                ],
+              ),
             ),
             if (pattern != null && onTestVibration != null) ...[
               const SizedBox(height: 14),

@@ -37,7 +37,10 @@ class MonitoringButton extends StatelessWidget {
         style: ElevatedButton.styleFrom(
           backgroundColor: isMonitoring ? stopColor : idleColor,
           foregroundColor: Colors.white,
-          padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 20),
+          padding: EdgeInsets.symmetric(
+            horizontal: MediaQuery.sizeOf(context).width < 360 ? 22 : 32,
+            vertical: 18,
+          ),
           elevation: 0,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(32),
@@ -49,15 +52,20 @@ class MonitoringButton extends StatelessWidget {
           children: [
             Icon(
               isMonitoring ? Icons.stop_circle_rounded : Icons.mic_rounded,
-              size: 28,
+              size: 26,
             ),
-            const SizedBox(width: 12),
-            Text(
-              isMonitoring ? 'STOP MONITORING' : 'START MONITORING',
-              style: const TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 1.1,
+            const SizedBox(width: 10),
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  isMonitoring ? 'STOP MONITORING' : 'START MONITORING',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1.0,
+                  ),
+                ),
               ),
             ),
           ],

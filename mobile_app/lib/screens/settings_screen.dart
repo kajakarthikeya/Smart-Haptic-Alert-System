@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/app_state_service.dart';
 import '../utils/app_constants.dart';
+import '../utils/app_logger.dart';
+import '../widgets/custom_sound_sheet.dart';
 
 /// Screen 5: Settings
 /// Diagnostics, microphone permissions status, background service indicators,
@@ -63,9 +65,49 @@ class SettingsScreen extends StatelessWidget {
             context,
             icon: Icons.memory_rounded,
             title: 'Offline AI Engine',
-            subtitle: 'On-device TensorFlow Lite model loaded',
-            statusText: 'OFFLINE READY',
-            isPositive: appState.isOfflineAiReady,
+            subtitle: appState.isNativeTfliteActive
+                ? 'On-device YAMNet TFLite active (521 classes -> 5 alerts)'
+                : (appState.modelLoadError ?? 'TFLite heuristic test fallback active'),
+            statusText: appState.isNativeTfliteActive
+                ? 'OFFLINE READY'
+                : (appState.isOfflineAiReady ? 'FALLBACK' : 'ERROR'),
+            isPositive: appState.isNativeTfliteActive || appState.isOfflineAiReady,
+          ),
+          _buildStatusTile(
+            context,
+            icon: Icons.vibration_rounded,
+            title: 'Vibration Motor Diagnostics',
+            subtitle: appState.vibrationLastError ??
+                'Hardware: ${appState.hasVibratorHardware ? "Available" : "Unavailable"} • Tap to test',
+            statusText: appState.hasVibratorHardware ? 'MOTOR OK' : 'NO MOTOR',
+            isPositive: appState.hasVibratorHardware,
+            onTap: () async {
+              final res = await appState.triggerDiagnosticVibration();
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('${res.success ? "OK" : "Failed"}: ${res.message}')),
+                );
+              }
+            },
+          ),
+          _buildStatusTile(
+            context,
+            icon: Icons.terminal_rounded,
+            title: 'Pipeline Diagnostic Logs',
+            subtitle: '${AppLogger.recentLogs.length} structured events captured',
+            statusText: 'VIEW LOGS',
+            isPositive: true,
+            onTap: () => _showDiagnosticLogs(context),
+          ),
+          _buildStatusTile(
+            context,
+            icon: Icons.add_alert_rounded,
+            title: 'Custom Sound Alerts',
+            subtitle:
+                '${appState.customSoundAlerts.length} custom alert(s) • Tap to add sound & vibration',
+            statusText: 'ADD SOUND',
+            isPositive: true,
+            onTap: () => showCustomSoundEditor(context),
           ),
           const SizedBox(height: 24),
 
@@ -91,10 +133,15 @@ class SettingsScreen extends StatelessWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
-                        'Minimum Confidence Threshold',
-                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                      const Expanded(
+                        child: Text(
+                          'Minimum Confidence Threshold',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                         decoration: BoxDecoration(
@@ -134,9 +181,26 @@ class SettingsScreen extends StatelessWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text('30% (Sensitive)', style: TextStyle(fontSize: 11, color: Colors.grey[500])),
-                      Text('45% (Balanced)', style: TextStyle(fontSize: 11, color: Colors.grey[500])),
-                      Text('90% (Strict)', style: TextStyle(fontSize: 11, color: Colors.grey[500])),
+                      Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text('30% (Sensitive)', style: TextStyle(fontSize: 11, color: Colors.grey[500])),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text('45% (Balanced)', style: TextStyle(fontSize: 11, color: Colors.grey[500])),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text('90% (Strict)', style: TextStyle(fontSize: 11, color: Colors.grey[500])),
+                        ),
+                      ),
                     ],
                   ),
                 ],
@@ -253,20 +317,26 @@ class SettingsScreen extends StatelessWidget {
           subtitle,
           style: TextStyle(fontSize: 12, color: isDark ? Colors.grey[400] : Colors.grey[600]),
         ),
-        trailing: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.18),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: color, width: 1),
-          ),
-          child: Text(
-            statusText,
-            style: TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w800,
-              color: color,
-              letterSpacing: 0.5,
+        trailing: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 96),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.18),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: color, width: 1),
+            ),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                statusText,
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                  color: color,
+                  letterSpacing: 0.5,
+                ),
+              ),
             ),
           ),
         ),
@@ -327,6 +397,45 @@ class SettingsScreen extends StatelessWidget {
           ),
         ),
         actions: [
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('CLOSE'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showDiagnosticLogs(BuildContext context) {
+    final logs = AppLogger.recentLogs.reversed.toList();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Pipeline Diagnostic Logs'),
+        content: SizedBox(
+          width: double.maxFinite,
+          height: 320,
+          child: logs.isEmpty
+              ? const Center(child: Text('No diagnostic logs recorded yet.'))
+              : ListView.builder(
+                  itemCount: logs.length,
+                  itemBuilder: (_, idx) => Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Text(
+                      logs[idx],
+                      style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                    ),
+                  ),
+                ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              AppLogger.clear();
+              Navigator.of(ctx).pop();
+            },
+            child: const Text('CLEAR'),
+          ),
           ElevatedButton(
             onPressed: () => Navigator.of(ctx).pop(),
             child: const Text('CLOSE'),

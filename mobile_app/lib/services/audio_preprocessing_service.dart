@@ -13,9 +13,9 @@ class SlidingAudioBuffer {
 
   SlidingAudioBuffer({
     this.windowSize = 16000, // 1.0 second at 16 kHz
-    this.hopSize = 8000,    // 50% overlap (0.5 second step)
-  }) : assert(windowSize > 0, 'windowSize must be positive'),
-       assert(hopSize > 0 && hopSize <= windowSize, 'hopSize must be in 1..windowSize');
+    this.hopSize = 8000, // 50% overlap (0.5 second step)
+  })  : assert(windowSize > 0, 'windowSize must be positive'),
+        assert(hopSize > 0 && hopSize <= windowSize, 'hopSize must be in 1..windowSize');
 
   /// Current number of buffered audio samples
   int get length => _buffer.length;
@@ -55,12 +55,7 @@ class SlidingAudioBuffer {
 }
 
 /// Audio preprocessing service handling raw PCM standardization,
-/// normalization, windowing, and feature extraction preparation.
-///
-/// Designed for low CPU and battery footprint on mobile devices:
-/// - In-place or single-pass conversions.
-/// - RMS energy gating to avoid running AI inference on silence.
-/// - Zero disk writes for sound privacy and speed.
+/// DC offset removal, bounded normalization, windowing, and energy gating.
 class AudioPreprocessingService {
   final int targetSampleRate;
 
@@ -89,7 +84,8 @@ class AudioPreprocessingService {
     if (samples.isEmpty) return 0.0;
     double sum = 0.0;
     for (int i = 0; i < samples.length; i++) {
-      sum += samples[i] * samples[i];
+      final s = samples[i];
+      sum += s * s;
     }
     return math.sqrt(sum / samples.length);
   }
@@ -106,15 +102,59 @@ class AudioPreprocessingService {
   }
 
   /// Detect whether the given audio segment is quiet ambient silence.
-  /// Used for silence gating to bypass expensive TFLite feature extraction
-  /// and inference when no audible sound is present, saving smartphone battery.
   bool isSilent(List<double> samples, {double threshold = 0.008}) {
     return computeRms(samples) < threshold;
   }
 
+  /// Standardize a waveform for YAMNet inference:
+  /// 1. Remove DC offset (zero-mean centering).
+  /// 2. Apply bounded gain ONLY to quiet audible signals (avoids amplifying pure noise
+  ///    while bringing moderate speaker-played alarms into YAMNet's optimal dynamic range).
+  /// 3. Clamp strictly to [-1.0, 1.0].
+  Float32List standardizeForInference(
+    List<double> samples, {
+    int targetLength = 15600,
+    double targetPeak = 0.55,
+    double maxGain = 6.0,
+    double minAudibleRms = 0.002,
+  }) {
+    final output = Float32List(targetLength);
+    if (samples.isEmpty) return output;
+
+    // Take the most recent [targetLength] samples so predictions reflect latest audio
+    final int startOffset = samples.length > targetLength ? (samples.length - targetLength) : 0;
+    final int count = math.min(samples.length, targetLength);
+
+    double sum = 0.0;
+    for (int i = 0; i < count; i++) {
+      sum += samples[startOffset + i];
+    }
+    final mean = sum / count;
+
+    double peak = 0.0;
+    double sqSum = 0.0;
+    for (int i = 0; i < count; i++) {
+      final centered = (samples[startOffset + i] - mean).clamp(-1.0, 1.0);
+      output[i] = centered;
+      final absVal = centered.abs();
+      if (absVal > peak) peak = absVal;
+      sqSum += centered * centered;
+    }
+
+    final rms = math.sqrt(sqSum / count);
+    if (rms >= minAudibleRms && peak > 1e-4 && peak < targetPeak) {
+      final gain = math.min(targetPeak / peak, maxGain);
+      if (gain > 1.05) {
+        for (int i = 0; i < count; i++) {
+          output[i] = (output[i] * gain).clamp(-1.0, 1.0);
+        }
+      }
+    }
+
+    return output;
+  }
+
   /// Apply high-frequency pre-emphasis filter: y[n] = x[n] - alpha * x[n-1].
-  /// Standard acoustic preprocessing that boosts higher frequencies
-  /// commonly present in sirens, alarms, and horns.
   Float32List applyPreEmphasis(Float32List samples, {double alpha = 0.97}) {
     if (samples.isEmpty) return Float32List(0);
     final output = Float32List(samples.length);

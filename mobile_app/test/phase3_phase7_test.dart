@@ -1,6 +1,9 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:mobile_app/models/custom_sound_alert.dart';
 import 'package:mobile_app/models/operating_mode.dart';
 import 'package:mobile_app/models/sound_category.dart';
 import 'package:mobile_app/services/app_state_service.dart';
@@ -8,6 +11,7 @@ import 'package:mobile_app/services/background_monitoring_service.dart';
 import 'package:mobile_app/services/context_decision_service.dart';
 import 'package:mobile_app/services/haptic_feedback_service.dart';
 import 'package:mobile_app/services/sound_classification_service.dart';
+import 'package:mobile_app/services/vibration_manager.dart';
 import 'package:mobile_app/utils/app_constants.dart';
 import 'package:mobile_app/utils/vibration_patterns.dart';
 
@@ -204,33 +208,33 @@ void main() {
     });
 
     test('Vibration patterns contain required pulse rhythms for each sound', () {
-      // 1. Ambulance: repeated long pulses
+      // 1. Ambulance: strong repeated vibration
       const ambulance = VibrationPatterns.ambulanceSiren;
-      expect(ambulance.timings, [0, 700, 250, 700, 250, 700]);
+      expect(ambulance.timings, [0, 650, 200, 650, 200, 650]);
 
-      // 2. Fire Alarm: rapid repeated pulses
+      // 2. Fire Alarm: strong repeated emergency vibration
       const fire = VibrationPatterns.fireAlarm;
-      expect(fire.timings, [0, 180, 100, 180, 100, 180, 100, 180]);
+      expect(fire.timings, [0, 400, 120, 400, 120, 400, 120, 400]);
 
-      // 3. Car Horn: three short pulses
+      // 3. Vehicle / Car Horn: two distinct vibrations
       const horn = VibrationPatterns.carHorn;
-      expect(horn.timings, [0, 300, 150, 300, 150, 300]);
+      expect(horn.timings, [0, 400, 200, 400]);
 
-      // 4. Doorbell: two medium pulses
+      // 4. Doorbell: three short vibrations
       const doorbell = VibrationPatterns.doorbell;
-      expect(doorbell.timings, [0, 450, 200, 450]);
+      expect(doorbell.timings, [0, 220, 140, 220, 140, 220]);
 
-      // 5. Dog Barking: one short pulse
+      // 5. Dog Barking: two short vibrations
       const bark = VibrationPatterns.dogBarking;
-      expect(bark.timings, [0, 250]);
+      expect(bark.timings, [0, 200, 150, 200]);
     });
 
     test('Scales vibration pattern timings by user duration multiplier', () {
       final normal = VibrationPatterns.getScaledTimings(AppConstants.soundDoorbell, multiplier: 1.0);
       final scaled15 = VibrationPatterns.getScaledTimings(AppConstants.soundDoorbell, multiplier: 1.5);
 
-      expect(normal, [0, 450, 200, 450]);
-      expect(scaled15, [0, (450 * 1.5).round(), (200 * 1.5).round(), (450 * 1.5).round()]);
+      expect(normal, [0, 220, 140, 220, 140, 220]);
+      expect(scaled15, [0, (220 * 1.5).round(), (140 * 1.5).round(), (220 * 1.5).round(), (140 * 1.5).round(), (220 * 1.5).round()]);
     });
 
     test('Service respects vibration enable/disable toggle', () async {
@@ -240,11 +244,133 @@ void main() {
       await hapticService.setEnabled(false);
       expect(hapticService.isEnabled, isFalse);
 
-      await hapticService.vibrateForSound(AppConstants.soundFireAlarm);
+      final res = await hapticService.vibrateForSound(AppConstants.soundFireAlarm);
+      expect(res.success, isFalse);
       expect(hapticService.isCurrentlyVibrating, isFalse);
 
       await hapticService.setEnabled(true);
       expect(hapticService.isEnabled, isTrue);
+    });
+
+    test('VibrationManager preempts low-priority vibration for critical fire alarm and enforces per-sound cooldowns', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(const MethodChannel('com.smarthaptic.alert/vibration'), (call) async {
+        if (call.method == 'getCapabilities') {
+          return {'hasVibrator': true, 'hasAmplitudeControl': true, 'hasCustomVibrationsSupport': true, 'sdkInt': 34};
+        }
+        return true;
+      });
+
+      final manager = VibrationManager();
+      await manager.init();
+      expect(manager.hasVibrator, isTrue);
+
+      final doorbellRes = await manager.vibrateForSound(
+        AppConstants.soundDoorbell,
+        priority: AlertPriority.medium,
+      );
+      expect(doorbellRes.success, isTrue);
+      expect(manager.isCurrentlyVibrating, isTrue);
+
+      // Critical fire alarm must immediately preempt active doorbell vibration
+      final fireRes = await manager.vibrateForSound(
+        AppConstants.soundFireAlarm,
+        priority: AlertPriority.critical,
+      );
+      expect(fireRes.success, isTrue);
+      expect(fireRes.priority, AlertPriority.critical);
+
+      // Immediate duplicate fire_alarm within cooldown should be suppressed
+      final dupFire = await manager.vibrateForSound(
+        AppConstants.soundFireAlarm,
+        priority: AlertPriority.critical,
+      );
+      expect(dupFire.success, isFalse);
+
+      // Manual Short, Long, and Repeated diagnostic motor tests
+      final shortRes = await manager.testShortVibration();
+      expect(shortRes.success, isTrue);
+      expect(shortRes.durationMs, 200);
+
+      final longRes = await manager.testLongVibration();
+      expect(longRes.success, isTrue);
+      expect(longRes.durationMs, 1000);
+
+      final repeatedRes = await manager.testRepeatedVibration();
+      expect(repeatedRes.success, isTrue);
+
+      await manager.cancel();
+    });
+
+    test('Fire alarm high-frequency tone classifies as fire_alarm and never doorbell/car_horn', () async {
+      final cls = SoundClassificationService();
+      await cls.initialize();
+
+      // 3000 Hz alarm tone at 16 kHz
+      final fireTone = List<double>.generate(
+        16000,
+        (i) => 0.4 * math.sin(2 * math.pi * 3000 * i / 16000),
+      );
+      final res = await cls.classifyAudio(fireTone);
+      expect(res.soundId, AppConstants.soundFireAlarm);
+      expect(SoundCategory.get(res.soundId).label, 'FIRE ALARM');
+      expect(SoundCategory.get(res.soundId).category, 'EMERGENCY');
+      cls.dispose();
+    });
+
+    test('YAMNet 521-class aggregation: piezo fire alarm with Beep/bleep (475) maps to fire_alarm, not car_horn', () {
+      final cls = SoundClassificationService();
+      final probs = List<double>.filled(521, 0.0);
+      // Simulated T3 piezo fire/smoke alarm activation: Fire alarm (394), Smoke alarm (393), Beep (475)
+      probs[394] = 0.46;
+      probs[393] = 0.41;
+      probs[382] = 0.25;
+      probs[475] = 0.58; // Previously hijacked car_horn
+
+      final scores = cls.aggregateYamnetScores(probs);
+      expect(scores[AppConstants.soundFireAlarm]!, greaterThan(scores[AppConstants.soundCarHorn]!));
+      expect(scores[AppConstants.soundFireAlarm]!, greaterThan(0.55));
+      expect(scores[AppConstants.soundCarHorn]!, lessThan(0.10));
+      cls.dispose();
+    });
+
+    test('YAMNet 521-class aggregation: car_horn and dog_bark are accurately scored and separated', () {
+      final cls = SoundClassificationService();
+
+      // Car horn vector
+      final hornProbs = List<double>.filled(521, 0.0);
+      hornProbs[302] = 0.62; // Vehicle horn, car horn, honking
+      hornProbs[303] = 0.28; // Toot
+      final hornScores = cls.aggregateYamnetScores(hornProbs);
+      expect(hornScores[AppConstants.soundCarHorn]!, greaterThan(hornScores[AppConstants.soundFireAlarm]!));
+      expect(hornScores[AppConstants.soundCarHorn]!, greaterThan(0.65));
+
+      // Dog bark vector (short impulsive bark with moderate multi-cue probabilities)
+      final barkProbs = List<double>.filled(521, 0.0);
+      barkProbs[70] = 0.30; // Bark
+      barkProbs[69] = 0.24; // Dog
+      barkProbs[68] = 0.20; // Domestic animals, pets
+      final barkScores = cls.aggregateYamnetScores(barkProbs);
+      expect(barkScores[AppConstants.soundDogBark]!, greaterThan(0.35));
+      expect(barkScores[AppConstants.soundDogBark]!, greaterThan(barkScores[AppConstants.soundCarHorn]!));
+      cls.dispose();
+    });
+
+    test('Impulsive dog bark synthetic burst classifies as dog_bark', () async {
+      final cls = SoundClassificationService();
+      await cls.initialize();
+
+      // 250ms burst (4000 samples) at ~600 Hz inside 1.0s window -> high normVariance, low-mid ZCR
+      final barkWave = List<double>.generate(16000, (i) {
+        if (i >= 2000 && i < 6000) {
+          return 0.5 * math.sin(2 * math.pi * 600 * i / 16000);
+        }
+        return 0.001;
+      });
+      final res = await cls.classifyAudio(barkWave);
+      expect(res.soundId, AppConstants.soundDogBark);
+      expect(SoundCategory.get(res.soundId).label, 'Dog Barking');
+      cls.dispose();
     });
   });
 
@@ -319,6 +445,80 @@ void main() {
       expect(appState.isMonitoring, isFalse);
 
       appState.dispose();
+    });
+
+    test('Custom Sound Alerts: add, persist, classify via YAMNet index, respect priority & vibrate without altering built-ins', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(const MethodChannel('com.smarthaptic.alert/vibration'), (call) async {
+        if (call.method == 'getCapabilities') {
+          return {'hasVibrator': true, 'hasAmplitudeControl': true, 'hasCustomVibrationsSupport': true, 'sdkInt': 34};
+        }
+        return true;
+      });
+
+      final appState = AppStateService();
+      await appState.initialize();
+
+      final customTimings = CustomSoundAlert.buildCustomTimings(
+        pulseCount: 3,
+        pulseMs: 250,
+        pauseMs: 120,
+      );
+      expect(customTimings, [0, 250, 120, 250, 120, 250]);
+
+      final customBabyCry = CustomSoundAlert(
+        id: 'custom_baby_cry',
+        name: 'Baby Crying Alert',
+        yamnetIndex: 20, // Baby cry, infant cry
+        yamnetLabel: 'Baby cry, infant cry',
+        vibrationPresetId: 'custom',
+        vibrationTimings: customTimings,
+        priority: AlertPriority.critical,
+      );
+      await appState.addCustomSound(customBabyCry);
+      expect(appState.customSoundAlerts.length, 1);
+
+      // Verify YAMNet scoring picks up the custom sound index cleanly while built-ins stay untouched
+      final probs = List<double>.filled(521, 0.0);
+      probs[20] = 0.78;
+      final scores = appState.classificationService.aggregateYamnetScores(probs);
+      expect(scores['custom_baby_cry'], closeTo(0.78, 0.001));
+      expect(scores[AppConstants.soundFireAlarm], 0.0);
+
+      // Process detection and verify custom critical priority & custom pattern vibration
+      await appState.processDetection(soundId: 'custom_baby_cry', confidence: 0.78);
+      expect(appState.lastDetection?.soundLabel, 'Baby Crying Alert');
+      expect(appState.lastDetection?.priority, AlertPriority.critical);
+      expect(appState.lastDetection?.vibrationTriggered, isTrue);
+
+      // Verify Low and Medium priority custom levels work accurately across modes
+      final customKnock = CustomSoundAlert(
+        id: 'custom_knock',
+        name: 'Door Knock',
+        yamnetIndex: 353,
+        yamnetLabel: 'Knock',
+        vibrationPresetId: 'two_taps',
+        vibrationTimings: const [0, 200, 150, 200],
+        priority: AlertPriority.medium,
+      );
+      await appState.addCustomSound(customKnock);
+      await appState.setOperatingMode(OperatingMode.road);
+      await appState.processDetection(soundId: 'custom_knock', confidence: 0.70);
+      expect(appState.lastDetection?.soundLabel, 'Door Knock');
+      expect(appState.lastDetection?.priority, AlertPriority.medium);
+
+      // Verify persistence across AppStateService reload
+      final reloaded = AppStateService();
+      await reloaded.initialize();
+      expect(reloaded.customSoundAlerts.length, 2);
+      expect(reloaded.customSoundAlerts.first.name, 'Baby Crying Alert');
+      expect(reloaded.customSoundAlerts.last.priority, AlertPriority.medium);
+
+      // Clean up custom static registries
+      await reloaded.removeCustomSound('custom_baby_cry');
+      await reloaded.removeCustomSound('custom_knock');
+      appState.dispose();
+      reloaded.dispose();
     });
   });
 }

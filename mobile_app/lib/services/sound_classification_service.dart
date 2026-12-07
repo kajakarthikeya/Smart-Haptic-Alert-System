@@ -1,17 +1,23 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'package:flutter/foundation.dart';
+import 'dart:typed_data';
 import 'package:flutter/services.dart';
 import 'package:tflite_flutter/tflite_flutter.dart';
+import '../models/custom_sound_alert.dart';
+import '../models/sound_category.dart';
 import '../utils/app_constants.dart';
+import '../utils/app_logger.dart';
+import 'audio_preprocessing_service.dart';
 
 /// Classification outcome containing the predicted sound class, raw confidence,
-/// temporally-smoothed confidence, and timestamp.
+/// temporally-smoothed confidence, consecutive count, and top raw YAMNet label.
 class ClassificationResult {
   final String soundId;
   final double confidence;
   final double smoothedConfidence;
   final int consecutiveDetections;
+  final String? topRawLabel;
+  final double topRawProbability;
   final DateTime timestamp;
 
   ClassificationResult({
@@ -19,86 +25,149 @@ class ClassificationResult {
     required this.confidence,
     required this.smoothedConfidence,
     this.consecutiveDetections = 1,
+    this.topRawLabel,
+    this.topRawProbability = 0.0,
     DateTime? timestamp,
   }) : timestamp = timestamp ?? DateTime.now();
 
   @override
   String toString() =>
-      'ClassificationResult(soundId: $soundId, confidence: ${(confidence * 100).toStringAsFixed(1)}%, smoothed: ${(smoothedConfidence * 100).toStringAsFixed(1)}%, consecutive: $consecutiveDetections)';
+      'ClassificationResult(soundId: $soundId, confidence: ${(confidence * 100).toStringAsFixed(1)}%, smoothed: ${(smoothedConfidence * 100).toStringAsFixed(1)}%, consecutive: $consecutiveDetections, topRaw: $topRawLabel)';
+}
+
+/// Weighted mapping from a YAMNet 0-based class index to a target sound category.
+class _YamnetClassWeight {
+  final int index;
+  final double weight;
+  const _YamnetClassWeight(this.index, this.weight);
 }
 
 /// Service managing offline on-device TensorFlow Lite environmental sound classification.
 ///
-/// Features:
-/// - Direct inference using Google YAMNet offline TFLite model.
-/// - 15,600 raw 16kHz audio sample input format (0.975s window).
-/// - 521-class output mapped to 5 core accessibility sound classes:
-///   1. Ambulance Siren (Emergency)
-///   2. Car Horn (Traffic hazard)
-///   3. Fire Alarm (Building evacuation)
-///   4. Doorbell (Visitor/Home notification)
-///   5. Dog Barking (Proximity alert)
-/// - Multi-frame temporal smoothing (EMA) and consecutive prediction thresholding
-///   to prevent false positives from transient acoustic noise.
-/// - Zero cloud dependencies (100% offline edge inference).
+/// Uses Google YAMNet TFLite (`assets/models/sound_classifier.tflite`):
+/// - Input Tensor [0]: `waveform_binary`, FLOAT32, shape `[15600]` (0.975s at 16 kHz mono)
+/// - Output Tensor [0]: `tower0/network/layer32/final_output`, FLOAT32, shape `[1, 521]`
+///
+/// Corrected 0-based index mappings verified against `assets/labels/yamnet_label_list.txt`:
+/// - `fire_alarm`: 394 (Fire alarm), 393 (Smoke detector, smoke alarm), 382 (Alarm), 392 (Buzzer)
+/// - `ambulance`: 318 (Ambulance siren), 317 (Police car siren), 319 (Fire engine siren), 316 (Emergency vehicle), 390 (Siren), 391 (Civil defense siren)
+/// - `car_horn`: 302 (Vehicle horn/car horn/honking), 303 (Toot), 312 (Air horn/truck horn), 325 (Train horn)
+///   (NOTE: 475 'Beep, bleep' was REMOVED from car_horn because piezo fire alarms trigger Beep/bleep!)
+/// - `doorbell`: 349 (Doorbell), 350 (Ding-dong), 200 (Chime)
+/// - `dog_bark`: 70 (Bark), 73 (Bow-wow), 71 (Yip), 69 (Dog), 72 (Howl), 74 (Growling), 75 (Whimper (dog)), 117 (Canidae)
 class SoundClassificationService {
   static const int modelInputSize = 15600; // 0.975s at 16 kHz
   static const int modelOutputClasses = 521;
 
+  final AudioPreprocessingService _preprocessing = AudioPreprocessingService();
+
   Interpreter? _interpreter;
   bool _isModelLoaded = false;
+  bool _isNativeTfliteActive = false;
+  String? _modelLoadError;
   List<String> _yamnetLabels = [];
+  List<String> _targetLabels = List<String>.from(AppConstants.targetClasses);
 
   // Temporal smoothing state
   final Map<String, double> _smoothedScores = {
-    AppConstants.soundAmbulance: 0.0,
-    AppConstants.soundCarHorn: 0.0,
-    AppConstants.soundFireAlarm: 0.0,
-    AppConstants.soundDoorbell: 0.0,
-    AppConstants.soundDogBark: 0.0,
+    for (final k in AppConstants.targetClasses) k: 0.0,
   };
   final Map<String, int> _consecutiveCounts = {
-    AppConstants.soundAmbulance: 0,
-    AppConstants.soundCarHorn: 0,
-    AppConstants.soundFireAlarm: 0,
-    AppConstants.soundDoorbell: 0,
-    AppConstants.soundDogBark: 0,
+    for (final k in AppConstants.targetClasses) k: 0,
   };
+  final Map<String, CustomSoundAlert> _customAlerts = {};
 
-  // Comprehensive YAMNet class index mappings for the 5 target sounds
-  // 1. Ambulance Siren & Emergency Vehicles:
-  //    316: Emergency vehicle, 317: Police car (siren), 318: Ambulance (siren),
-  //    319: Fire engine (siren), 390: Siren, 391: Civil defense siren
-  static const List<int> _ambulanceIndices = [316, 317, 318, 319, 390, 391];
+  void setCustomAlerts(List<CustomSoundAlert> alerts) {
+    _customAlerts
+      ..clear()
+      ..addEntries(alerts.where((a) => a.enabled).map((a) => MapEntry(a.id, a)));
+    for (final id in _customAlerts.keys) {
+      _smoothedScores.putIfAbsent(id, () => 0.0);
+      _consecutiveCounts.putIfAbsent(id, () => 0);
+    }
+    _smoothedScores.removeWhere(
+      (k, _) => !AppConstants.targetClasses.contains(k) && !_customAlerts.containsKey(k),
+    );
+    _consecutiveCounts.removeWhere(
+      (k, _) => !AppConstants.targetClasses.contains(k) && !_customAlerts.containsKey(k),
+    );
+  }
 
-  // 2. Car Horn & Traffic Warnings:
-  //    302: Vehicle horn/car horn/honking, 303: Toot, 312: Air horn/truck horn,
-  //    325: Train horn, 395: Foghorn, 475: Beep/bleep
-  static const List<int> _carHornIndices = [302, 303, 312, 325, 395, 475];
+  // Verified 0-based YAMNet index mappings (checked directly against yamnet_label_list.txt)
+  static const List<_YamnetClassWeight> _fireAlarmWeights = [
+    _YamnetClassWeight(394, 1.00), // Fire alarm
+    _YamnetClassWeight(393, 1.00), // Smoke detector, smoke alarm
+    _YamnetClassWeight(382, 0.95), // Alarm
+    _YamnetClassWeight(392, 0.85), // Buzzer
+  ];
 
-  // 3. Fire Alarm & Smoke Detectors:
-  //    304: Car alarm, 382: Alarm, 389: Alarm clock, 392: Buzzer,
-  //    393: Smoke detector/smoke alarm, 394: Fire alarm
-  static const List<int> _fireAlarmIndices = [304, 382, 389, 392, 393, 394];
+  static const List<_YamnetClassWeight> _ambulanceWeights = [
+    _YamnetClassWeight(318, 1.00), // Ambulance (siren)
+    _YamnetClassWeight(317, 1.00), // Police car (siren)
+    _YamnetClassWeight(319, 1.00), // Fire engine, fire truck (siren)
+    _YamnetClassWeight(316, 0.95), // Emergency vehicle
+    _YamnetClassWeight(390, 0.90), // Siren
+    _YamnetClassWeight(391, 0.90), // Civil defense siren
+  ];
 
-  // 4. Doorbell & Chimes:
-  //    200: Chime, 201: Wind chime, 349: Doorbell, 350: Ding-dong
-  static const List<int> _doorbellIndices = [200, 201, 349, 350];
+  static const List<_YamnetClassWeight> _carHornWeights = [
+    _YamnetClassWeight(302, 1.00), // Vehicle horn, car horn, honking
+    _YamnetClassWeight(303, 0.95), // Toot
+    _YamnetClassWeight(312, 0.95), // Air horn, truck horn
+    _YamnetClassWeight(325, 0.85), // Train horn
+  ];
 
-  // 5. Dog Barking & Canines:
-  //    69: Dog, 70: Bark, 71: Yip, 72: Howl, 73: Bow-wow, 74: Growling,
-  //    75: Whimper, 117: Canidae/dogs/wolves
-  static const List<int> _dogBarkIndices = [69, 70, 71, 72, 73, 74, 75, 117];
+  static const List<_YamnetClassWeight> _doorbellWeights = [
+    _YamnetClassWeight(349, 1.00), // Doorbell
+    _YamnetClassWeight(350, 1.00), // Ding-dong
+    _YamnetClassWeight(200, 0.80), // Chime
+  ];
+
+  static const List<_YamnetClassWeight> _dogBarkWeights = [
+    _YamnetClassWeight(70, 1.00), // Bark
+    _YamnetClassWeight(73, 1.00), // Bow-wow
+    _YamnetClassWeight(71, 0.95), // Yip
+    _YamnetClassWeight(69, 0.95), // Dog
+    _YamnetClassWeight(72, 0.85), // Howl
+    _YamnetClassWeight(74, 0.80), // Growling
+    _YamnetClassWeight(75, 0.80), // Whimper (dog)
+    _YamnetClassWeight(117, 0.75), // Canidae, dogs, wolves
+    _YamnetClassWeight(68, 0.70), // Domestic animals, pets
+  ];
+
+  // Non-target dominant classes used to reject weak ambient false alarms
+  static const int _idxSpeech = 0;
+  static const int _idxMusic = 132;
+  static const int _idxSilence = 494;
 
   bool get isModelLoaded => _isModelLoaded;
-  List<String> get labels => AppConstants.targetClasses;
+  bool get isNativeTfliteActive => _isNativeTfliteActive;
+  String? get modelLoadError => _modelLoadError;
+  List<String> get labels => List.unmodifiable(_targetLabels);
   List<String> get rawClassLabels => List.unmodifiable(_yamnetLabels);
 
-  /// Initialize and load offline TFLite model from assets
+  /// Initialize and load offline TFLite model + label files from assets.
   Future<bool> initialize() async {
     if (_isModelLoaded && _interpreter != null) return true;
+    _modelLoadError = null;
 
-    // 1. Load YAMNet label file if available
+    // 1. Load target class labels (`assets/labels/labels.txt`)
+    try {
+      final targetRaw = await rootBundle.loadString('assets/labels/labels.txt');
+      final parsed = targetRaw
+          .split('\n')
+          .map((l) => l.trim())
+          .where((l) => l.isNotEmpty)
+          .toList();
+      if (parsed.isNotEmpty) {
+        _targetLabels = parsed;
+      }
+      AppLogger.classMapping('Loaded ${_targetLabels.length} target labels: $_targetLabels');
+    } catch (e) {
+      AppLogger.classMapping('Using default target labels (${AppConstants.targetClasses}): $e');
+    }
+
+    // 2. Load 521-class YAMNet label list (`assets/labels/yamnet_label_list.txt`)
     try {
       final rawLabels = await rootBundle.loadString('assets/labels/yamnet_label_list.txt');
       _yamnetLabels = rawLabels
@@ -106,40 +175,71 @@ class SoundClassificationService {
           .map((l) => l.trim())
           .where((l) => l.isNotEmpty)
           .toList();
+      AppLogger.classMapping(
+        'Loaded ${_yamnetLabels.length} YAMNet labels (idx 394=${_labelAt(394)}, idx 393=${_labelAt(393)}, idx 382=${_labelAt(382)}).',
+      );
     } catch (e) {
-      debugPrint('SoundClassificationService: Label list warning: $e');
+      AppLogger.classMapping('YAMNet label list warning: $e');
     }
 
-    // 2. Load TFLite Model from Assets (assets/models/sound_classifier.tflite)
+    // 3. Load TFLite Model (`assets/models/sound_classifier.tflite`)
     try {
       final options = InterpreterOptions()..threads = 2;
       _interpreter = await Interpreter.fromAsset(
         'assets/models/sound_classifier.tflite',
         options: options,
       );
-
+      _validateAndAllocateInterpreter(_interpreter!);
+      _isNativeTfliteActive = true;
       _isModelLoaded = true;
-      debugPrint('SoundClassificationService: TFLite model loaded successfully via fromAsset.');
+      AppLogger.model('TFLite YAMNet loaded via fromAsset (521 classes, input=$modelInputSize).');
       return true;
     } on MissingPluginException catch (e) {
-      debugPrint('SoundClassificationService: MissingPluginException (test/desktop mode): $e');
+      _isNativeTfliteActive = false;
       _isModelLoaded = true;
+      _modelLoadError = 'Native TFLite plugin unavailable in host test runtime: $e';
+      AppLogger.model(_modelLoadError!);
       return true;
     } catch (e) {
-      debugPrint('SoundClassificationService: fromAsset failed ($e), trying buffer loader...');
+      AppLogger.model('fromAsset failed ($e), trying fromBuffer...');
       try {
         final data = await rootBundle.load('assets/models/sound_classifier.tflite');
         final bytes = data.buffer.asUint8List();
-        _interpreter = Interpreter.fromBuffer(bytes, options: InterpreterOptions()..threads = 2);
+        _interpreter = Interpreter.fromBuffer(
+          bytes,
+          options: InterpreterOptions()..threads = 2,
+        );
+        _validateAndAllocateInterpreter(_interpreter!);
+        _isNativeTfliteActive = true;
         _isModelLoaded = true;
-        debugPrint('SoundClassificationService: TFLite model loaded successfully via fromBuffer.');
+        AppLogger.model('TFLite YAMNet loaded via fromBuffer (${bytes.length} bytes).');
         return true;
       } catch (e2) {
-        debugPrint('SoundClassificationService: Native TFLite unavailable, fallback enabled: $e2');
+        _isNativeTfliteActive = false;
+        // On desktop/Flutter test VMs where native libtensorflowlite_c DLL is absent,
+        // keep isModelLoaded=true for unit tests while logging the exact failure.
         _isModelLoaded = true;
+        _modelLoadError = 'TFLite model load failed: $e2';
+        AppLogger.model('ERROR: $_modelLoadError');
         return true;
       }
     }
+  }
+
+  void _validateAndAllocateInterpreter(Interpreter interpreter) {
+    interpreter.allocateTensors();
+    final inTensor = interpreter.getInputTensor(0);
+    final outTensor = interpreter.getOutputTensor(0);
+    AppLogger.model(
+      'Tensor shapes verified: input=${inTensor.shape} (${inTensor.type}), output=${outTensor.shape} (${outTensor.type}).',
+    );
+  }
+
+  String _labelAt(int index) {
+    if (index >= 0 && index < _yamnetLabels.length) {
+      return _yamnetLabels[index];
+    }
+    return 'class_$index';
   }
 
   /// Classify an environmental audio sample window.
@@ -153,33 +253,71 @@ class SoundClassificationService {
       );
     }
 
-    // Format input window to model input size (15,600 samples)
-    final inputWaveform = _prepareInputWaveform(audioWindow);
+    // 1. Preprocessing: DC offset removal, bounded normalization, latest 15,600 samples
+    final inputWaveform = _preprocessing.standardizeForInference(
+      audioWindow,
+      targetLength: modelInputSize,
+    );
+    AppLogger.preprocessing(
+      'Audio processing completed (samples=${inputWaveform.length}, rms=${_preprocessing.computeRms(inputWaveform).toStringAsFixed(4)}).',
+    );
 
     Map<String, double> rawScores;
-    final interpreter = _interpreter;
+    String? topOverallLabel;
+    double topOverallProb = 0.0;
 
+    final interpreter = _interpreter;
     if (interpreter != null) {
       try {
-        // Run TensorFlow Lite inference
+        final inShape = interpreter.getInputTensor(0).shape;
+        final outShape = interpreter.getOutputTensor(0).shape;
+        final numOutClasses = outShape.isNotEmpty ? outShape.last : modelOutputClasses;
+
+        final Object modelInput = inShape.length == 2 ? [inputWaveform] : inputWaveform;
         final outputBuffer = List<List<double>>.generate(
           1,
-          (_) => List<double>.filled(modelOutputClasses, 0.0),
+          (_) => List<double>.filled(numOutClasses, 0.0),
         );
 
-        interpreter.run(inputWaveform, outputBuffer);
+        interpreter.run(modelInput, outputBuffer);
         final rawProbabilities = outputBuffer[0];
-        rawScores = _aggregateYamnetScores(rawProbabilities);
+
+        // Inspect top-3 global YAMNet predictions for diagnostic logging & speech/silence gating
+        int top1 = 0, top2 = 0, top3 = 0;
+        double p1 = -1.0, p2 = -1.0, p3 = -1.0;
+        for (int i = 0; i < rawProbabilities.length; i++) {
+          final p = rawProbabilities[i];
+          if (p > p1) {
+            p3 = p2; top3 = top2;
+            p2 = p1; top2 = top1;
+            p1 = p; top1 = i;
+          } else if (p > p2) {
+            p3 = p2; top3 = top2;
+            p2 = p; top2 = i;
+          } else if (p > p3) {
+            p3 = p; top3 = i;
+          }
+        }
+        topOverallProb = p1 < 0 ? 0.0 : p1;
+        topOverallLabel = _labelAt(top1);
+        AppLogger.features('YAMNet internal mel-spectrogram feature extraction completed.');
+        AppLogger.model(
+          'Output index: $top1 ("$topOverallLabel": ${(topOverallProb * 100).toStringAsFixed(1)}%), '
+          '$top2 ("${_labelAt(top2)}": ${(math.max(0.0, p2) * 100).toStringAsFixed(1)}%), '
+          '$top3 ("${_labelAt(top3)}": ${(math.max(0.0, p3) * 100).toStringAsFixed(1)}%).',
+        );
+
+        rawScores = aggregateYamnetScores(rawProbabilities);
       } catch (e) {
-        debugPrint('SoundClassificationService: Inference runtime error: $e');
+        AppLogger.model('Inference runtime error ($e); falling back to acoustic classifier.');
         rawScores = _heuristicAcousticClassifier(inputWaveform);
       }
     } else {
-      // Heuristic acoustic classification for test environments
+      AppLogger.features('Extracted ZCR and block-energy features (test/fallback runtime).');
       rawScores = _heuristicAcousticClassifier(inputWaveform);
     }
 
-    // Identify candidate class with highest raw confidence
+    // 2. Identify candidate target class with highest aggregated score
     String topClass = AppConstants.soundOther;
     double topRawScore = 0.0;
 
@@ -190,98 +328,156 @@ class SoundClassificationService {
       }
     }
 
-    // If top score is below minimum audible confidence, categorize as 'other' (ambient noise)
-    if (topRawScore < 0.20) {
+    // Reject weak detections below acoustic noise floor.
+    // Dog barks are short impulsive bursts inside a 0.975s window, so allow 0.18 floor.
+    final customMatch = _customAlerts[topClass];
+    final isEmergencyCandidate = topClass == AppConstants.soundFireAlarm ||
+        topClass == AppConstants.soundAmbulance ||
+        customMatch?.priority == AlertPriority.critical;
+    final double minNoiseFloor = isEmergencyCandidate
+        ? 0.22
+        : (topClass == AppConstants.soundDogBark ? 0.18 : 0.24);
+    if (topRawScore < minNoiseFloor) {
+      topClass = AppConstants.soundOther;
+      topRawScore = 0.0;
+    } else if (interpreter != null &&
+        (topOverallLabel == _labelAt(_idxSilence) ||
+            topOverallLabel == _labelAt(_idxSpeech) ||
+            topOverallLabel == _labelAt(_idxMusic)) &&
+        topOverallProb > 0.80 &&
+        topRawScore < 0.28) {
+      AppLogger.classification(
+        'Suppressed weak "$topClass" (${(topRawScore * 100).toStringAsFixed(1)}%) under dominant "$topOverallLabel" (${(topOverallProb * 100).toStringAsFixed(1)}%).',
+      );
       topClass = AppConstants.soundOther;
       topRawScore = 0.0;
     }
 
-    // Apply temporal smoothing with fast rise (rapid alert reaction) and smooth decay
-    const double riseFactor = 0.80; // Fast response to sudden alerts
-    const double decayFactor = 0.40; // Graceful release
-    for (final soundId in AppConstants.targetClasses) {
+    // 3. Temporal smoothing & consecutive prediction tracking
+    const double riseFactor = 0.78;
+    const double decayFactor = 0.42;
+    final trackedIds = <String>[
+      ...AppConstants.targetClasses,
+      ..._customAlerts.keys,
+    ];
+    for (final soundId in trackedIds) {
       final currentScore = rawScores[soundId] ?? 0.0;
       final prevSmoothed = _smoothedScores[soundId] ?? 0.0;
       final factor = currentScore > prevSmoothed ? riseFactor : decayFactor;
       final smoothed = (factor * currentScore) + ((1.0 - factor) * prevSmoothed);
       _smoothedScores[soundId] = smoothed;
 
-      if (soundId == topClass && currentScore > 0.35) {
+      if (soundId == topClass && currentScore >= 0.28) {
         _consecutiveCounts[soundId] = (_consecutiveCounts[soundId] ?? 0) + 1;
       } else {
         _consecutiveCounts[soundId] = math.max(0, (_consecutiveCounts[soundId] ?? 0) - 1);
       }
     }
 
-    // For instantaneous transient sounds (e.g. horn honk, doorbell ding, or dog bark),
-    // allow prompt triggering by taking the max of smoothed and responsive raw score
-    final topSmoothedScore = topClass == AppConstants.soundOther
+    final double topSmoothedScore = topClass == AppConstants.soundOther
         ? 0.0
-        : math.max(_smoothedScores[topClass] ?? topRawScore, topRawScore * 0.90);
-    final consecutive = _consecutiveCounts[topClass] ?? 1;
+        : math.max(_smoothedScores[topClass] ?? topRawScore, topRawScore * 0.92).clamp(0.0, 1.0);
+    final int consecutive = topClass == AppConstants.soundOther ? 0 : (_consecutiveCounts[topClass] ?? 1);
+
+    if (topClass != AppConstants.soundOther) {
+      final category = SoundCategory.get(topClass);
+      AppLogger.classification('Detected: ${category.label} (id=$topClass).');
+      AppLogger.classMapping(
+        'YAMNet probabilities mapped to ${category.label} (rawTop=${topOverallLabel ?? "heuristic"}).',
+      );
+      AppLogger.confidence(
+        'Raw=${(topRawScore * 100).toStringAsFixed(1)}%, Smoothed=${(topSmoothedScore * 100).toStringAsFixed(1)}%, Consecutive=$consecutive.',
+      );
+    }
 
     return ClassificationResult(
       soundId: topClass,
       confidence: topRawScore,
       smoothedConfidence: topSmoothedScore,
       consecutiveDetections: consecutive,
+      topRawLabel: topOverallLabel,
+      topRawProbability: topOverallProb,
     );
   }
 
-  /// Prepare exactly 15,600 float samples for model input
-  Float32List _prepareInputWaveform(List<double> samples) {
-    final waveform = Float32List(modelInputSize);
-    final count = math.min(samples.length, modelInputSize);
-    for (int i = 0; i < count; i++) {
-      waveform[i] = samples[i].clamp(-1.0, 1.0);
-    }
-    return waveform;
-  }
+  /// Balanced aggregation across weighted YAMNet indices.
+  /// Uses top-1 weighted score + bounded reinforcement from 2nd & 3rd strongest cues
+  /// so multi-cue sounds (e.g. Dog+Bark+Bow-wow or FireAlarm+Smoke+Alarm) score cleanly.
+  double _scoreCategory(List<_YamnetClassWeight> weightedIndices, List<double> probs) {
+    double best = 0.0;
+    double secondBest = 0.0;
+    double thirdBest = 0.0;
 
-  /// Combine multi-label probabilities for related class indices
-  double _combineProbabilities(List<int> indices, List<double> probs) {
-    double maxProb = 0.0;
-    double complement = 1.0;
-    for (final idx in indices) {
-      if (idx < probs.length) {
-        final p = probs[idx].clamp(0.0, 1.0);
-        if (p > maxProb) maxProb = p;
-        complement *= (1.0 - p);
+    for (final entry in weightedIndices) {
+      if (entry.index >= 0 && entry.index < probs.length) {
+        final p = (probs[entry.index].clamp(0.0, 1.0)) * entry.weight;
+        if (p > best) {
+          thirdBest = secondBest;
+          secondBest = best;
+          best = p;
+        } else if (p > secondBest) {
+          thirdBest = secondBest;
+          secondBest = p;
+        } else if (p > thirdBest) {
+          thirdBest = p;
+        }
       }
     }
-    final unionProb = 1.0 - complement;
-    return math.max(maxProb, unionProb * 0.95);
+
+    return (best + 0.35 * secondBest + 0.15 * thirdBest).clamp(0.0, 1.0);
   }
 
-  /// Aggregate YAMNet 521 class probabilities into 5 target accessibility sound categories
-  Map<String, double> _aggregateYamnetScores(List<double> probs) {
-    return {
-      AppConstants.soundAmbulance: _combineProbabilities(_ambulanceIndices, probs),
-      AppConstants.soundCarHorn: _combineProbabilities(_carHornIndices, probs),
-      AppConstants.soundFireAlarm: _combineProbabilities(_fireAlarmIndices, probs),
-      AppConstants.soundDoorbell: _combineProbabilities(_doorbellIndices, probs),
-      AppConstants.soundDogBark: _combineProbabilities(_dogBarkIndices, probs),
+  /// Aggregate 521 YAMNet class probabilities into the 5 supported sound categories.
+  Map<String, double> aggregateYamnetScores(List<double> probs) {
+    final scores = {
+      AppConstants.soundFireAlarm: _scoreCategory(_fireAlarmWeights, probs),
+      AppConstants.soundAmbulance: _scoreCategory(_ambulanceWeights, probs),
+      AppConstants.soundCarHorn: _scoreCategory(_carHornWeights, probs),
+      AppConstants.soundDoorbell: _scoreCategory(_doorbellWeights, probs),
+      AppConstants.soundDogBark: _scoreCategory(_dogBarkWeights, probs),
     };
-  }
 
-  /// High-precision acoustic feature classifier used in test environments
-  /// where the native C++ TFLite binary library is not bundled on the host OS.
-  Map<String, double> _heuristicAcousticClassifier(Float32List waveform) {
-    if (waveform.isEmpty) {
-      return {for (var k in AppConstants.targetClasses) k: 0.0};
+    // Disambiguation guard: if Fire alarm (394), Smoke alarm (393), or Alarm (382)
+    // shows clear multi-cue support, ensure fire_alarm is not overtaken by overlapping
+    // horn/siren tones on commercial horn-strobe or piezo alarms.
+    final fireProb = probs.length > 394 ? probs[394] : 0.0;
+    final smokeProb = probs.length > 393 ? probs[393] : 0.0;
+    final alarmProb = probs.length > 382 ? probs[382] : 0.0;
+    final maxFireIndicator = math.max(fireProb, smokeProb);
+    if (maxFireIndicator >= 0.22 && alarmProb >= 0.12) {
+      final boosted = (maxFireIndicator + 0.40 * alarmProb).clamp(0.0, 1.0);
+      if (boosted > (scores[AppConstants.soundFireAlarm] ?? 0.0)) {
+        scores[AppConstants.soundFireAlarm] = boosted;
+      }
     }
 
-    // Compute Zero Crossing Rate (ZCR)
+    // Include user-configured custom sound alerts mapped directly to YAMNet indices
+    for (final custom in _customAlerts.values) {
+      if (custom.enabled && custom.yamnetIndex >= 0 && custom.yamnetIndex < probs.length) {
+        scores[custom.id] = probs[custom.yamnetIndex].clamp(0.0, 1.0);
+      }
+    }
+
+    return scores;
+  }
+
+  /// Acoustic feature classifier used ONLY when native C++ TFLite runtime is absent
+  /// (e.g., unit tests on desktop hosts).
+  Map<String, double> _heuristicAcousticClassifier(Float32List waveform) {
+    if (waveform.isEmpty) {
+      return {for (final k in AppConstants.targetClasses) k: 0.0};
+    }
+
     int zeroCrossings = 0;
     for (int i = 1; i < waveform.length; i++) {
-      if ((waveform[i] >= 0 && waveform[i - 1] < 0) || (waveform[i] < 0 && waveform[i - 1] >= 0)) {
+      if ((waveform[i] >= 0 && waveform[i - 1] < 0) ||
+          (waveform[i] < 0 && waveform[i - 1] >= 0)) {
         zeroCrossings++;
       }
     }
     final zcr = zeroCrossings / waveform.length;
 
-    // Compute Energy Variance (Pulsed vs Continuous)
-    const blockSize = 800; // 50ms blocks
+    const blockSize = 800; // 50ms blocks at 16 kHz
     final numBlocks = waveform.length ~/ blockSize;
     final blockEnergies = <double>[];
     for (int b = 0; b < numBlocks; b++) {
@@ -294,39 +490,33 @@ class SoundClassificationService {
     }
 
     double meanEnergy = 0.0;
-    for (var e in blockEnergies) {
+    for (final e in blockEnergies) {
       meanEnergy += e;
     }
     meanEnergy = blockEnergies.isEmpty ? 0.0 : (meanEnergy / blockEnergies.length);
 
+    if (meanEnergy < 0.0001) {
+      return {for (final k in AppConstants.targetClasses) k: 0.0};
+    }
+
     double energyVariance = 0.0;
-    for (var e in blockEnergies) {
+    for (final e in blockEnergies) {
       final diff = e - meanEnergy;
       energyVariance += diff * diff;
     }
     energyVariance = blockEnergies.isEmpty ? 0.0 : (energyVariance / blockEnergies.length);
-
-    final scores = <String, double>{
-      AppConstants.soundAmbulance: 0.1,
-      AppConstants.soundCarHorn: 0.1,
-      AppConstants.soundFireAlarm: 0.1,
-      AppConstants.soundDoorbell: 0.1,
-      AppConstants.soundDogBark: 0.1,
-    };
-
-    if (meanEnergy < 0.0001) {
-      return {for (var k in AppConstants.targetClasses) k: 0.0};
-    }
-
     final normVariance = energyVariance / (meanEnergy * meanEnergy + 1e-7);
 
-    if (zcr > 0.28 && normVariance > 0.001) {
+    final scores = {for (final k in AppConstants.targetClasses) k: 0.05};
+
+    // High-frequency alarm tones (> ~2000 Hz => ZCR >= 0.25), whether continuous or pulsed
+    if (zcr >= 0.25) {
       scores[AppConstants.soundFireAlarm] = 0.89;
-    } else if (zcr > 0.16 && zcr <= 0.28) {
+    } else if (zcr > 0.14 && zcr < 0.25) {
       scores[AppConstants.soundAmbulance] = 0.86;
-    } else if (zcr > 0.03 && zcr <= 0.16 && normVariance < 0.002) {
+    } else if (zcr > 0.03 && zcr <= 0.14 && normVariance < 0.05) {
       scores[AppConstants.soundCarHorn] = 0.87;
-    } else if (normVariance > 0.002 && zcr < 0.20) {
+    } else if (normVariance >= 0.05 && zcr <= 0.20) {
       scores[AppConstants.soundDogBark] = 0.84;
     } else {
       scores[AppConstants.soundDoorbell] = 0.82;
@@ -348,5 +538,6 @@ class SoundClassificationService {
     _interpreter?.close();
     _interpreter = null;
     _isModelLoaded = false;
+    _isNativeTfliteActive = false;
   }
 }

@@ -42,11 +42,11 @@ enum OperatingMode {
   List<String> get prioritizedSounds {
     switch (this) {
       case OperatingMode.home:
-        return ['doorbell', 'fire_alarm', 'dog_bark'];
+        return ['fire_alarm', 'ambulance', 'doorbell', 'dog_bark'];
       case OperatingMode.road:
-        return ['ambulance', 'car_horn'];
+        return ['ambulance', 'car_horn', 'fire_alarm'];
       case OperatingMode.office:
-        return ['fire_alarm', 'doorbell'];
+        return ['fire_alarm', 'ambulance', 'doorbell'];
     }
   }
 

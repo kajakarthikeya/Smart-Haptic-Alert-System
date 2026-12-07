@@ -3,6 +3,8 @@ import 'package:provider/provider.dart';
 import '../models/operating_mode.dart';
 import '../models/sound_category.dart';
 import '../services/app_state_service.dart';
+import '../services/context_decision_service.dart';
+import '../utils/app_constants.dart';
 
 /// Screen 2: Mode Selection
 /// Enables user to switch between Home, Road, and Office context modes and view prioritization rules.
@@ -153,6 +155,7 @@ class ModeScreen extends StatelessWidget {
                       ],
                     ),
                   ),
+                  const SizedBox(width: 8),
                   Container(
                     width: 24,
                     height: 24,
@@ -201,49 +204,27 @@ class ModeScreen extends StatelessWidget {
   }
 
   Widget _buildSoundPriorityRow(OperatingMode mode) {
-    List<MapEntry<String, AlertPriority>> priorities = [];
-
-    switch (mode) {
-      case OperatingMode.home:
-        priorities = const [
-          MapEntry('fire_alarm', AlertPriority.critical),
-          MapEntry('ambulance', AlertPriority.high),
-          MapEntry('doorbell', AlertPriority.medium),
-          MapEntry('dog_bark', AlertPriority.low),
-          MapEntry('car_horn', AlertPriority.low),
-        ];
-        break;
-      case OperatingMode.road:
-        priorities = const [
-          MapEntry('ambulance', AlertPriority.critical),
-          MapEntry('car_horn', AlertPriority.critical),
-          MapEntry('fire_alarm', AlertPriority.high),
-          MapEntry('dog_bark', AlertPriority.low),
-          MapEntry('doorbell', AlertPriority.low),
-        ];
-        break;
-      case OperatingMode.office:
-        priorities = const [
-          MapEntry('fire_alarm', AlertPriority.critical),
-          MapEntry('ambulance', AlertPriority.high),
-          MapEntry('doorbell', AlertPriority.medium),
-          MapEntry('car_horn', AlertPriority.low),
-          MapEntry('dog_bark', AlertPriority.low),
-        ];
-        break;
-    }
+    final priorities = AppConstants.targetClasses.map((soundId) {
+      final priority = ContextDecisionService.getPriorityForMode(soundId, mode);
+      return MapEntry(soundId, priority);
+    }).toList()
+      ..sort((a, b) => a.value.index.compareTo(b.value.index));
 
     return Wrap(
       spacing: 8,
       runSpacing: 6,
       children: priorities.map((entry) {
         final cat = SoundCategory.get(entry.key);
+        final suppressed = ContextDecisionService.isSuppressedInMode(entry.key, mode) &&
+            entry.value != AlertPriority.critical;
+        final suffix = suppressed ? '${entry.value.displayName} (Filtered)' : entry.value.displayName;
         return Chip(
-          padding: EdgeInsets.zero,
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
           visualDensity: VisualDensity.compact,
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
           avatar: Icon(cat.icon, size: 14, color: entry.value.color),
           label: Text(
-            '${cat.label}: ${entry.value.displayName}',
+            '${cat.label}: $suffix',
             style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: entry.value.color),
           ),
           backgroundColor: entry.value.color.withValues(alpha: 0.12),

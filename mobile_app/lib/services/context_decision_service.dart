@@ -1,6 +1,7 @@
 import '../models/operating_mode.dart';
 import '../models/sound_category.dart';
 import '../utils/app_constants.dart';
+import '../utils/app_logger.dart';
 
 /// Context Decision Outcome evaluating sound, priority, and whether to trigger vibration.
 class DecisionResult {
@@ -8,6 +9,7 @@ class DecisionResult {
   final AlertPriority priority;
   final bool shouldAlert;
   final bool shouldVibrate;
+  final bool isDebounced;
   final String reason;
 
   const DecisionResult({
@@ -15,41 +17,120 @@ class DecisionResult {
     required this.priority,
     required this.shouldAlert,
     required this.shouldVibrate,
+    this.isDebounced = false,
     required this.reason,
   });
 
   @override
   String toString() =>
-      'DecisionResult(soundId: $soundId, priority: ${priority.displayName}, alert: $shouldAlert, vibrate: $shouldVibrate, reason: $reason)';
+      'DecisionResult(soundId: $soundId, priority: ${priority.displayName}, alert: $shouldAlert, vibrate: $shouldVibrate, debounced: $isDebounced, reason: $reason)';
 }
 
 /// Evaluates detected sounds against active operating context, confidence thresholds,
-/// and recent detection history to prioritize critical sounds and prevent vibration fatigue.
+/// and per-sound cooldown history to prioritize critical sounds and prevent duplicate alerts.
 ///
-/// Context Prioritization Logic:
-/// - **Home Mode**:
-///   - Prioritizes Doorbell, Fire Alarm, and Emergency Sirens.
-///   - Reduces alerts for less important sounds (e.g. outside car horns).
-/// - **Road Mode**:
-///   - Highest priority to Ambulance Siren and Car Horns for traffic safety.
-///   - Suppresses indoor sounds (e.g. doorbells) to avoid road distractions.
-/// - **Office Mode**:
-///   - Prioritizes Fire Alarm, Emergency Sirens, and workplace Doorbell chimes.
-///   - Suppresses barking and outdoor traffic sounds to avoid workplace disruptions.
+/// Context Prioritization Matrix:
+/// - **HOME MODE**:
+///   - Fire Alarm (`fire_alarm`): CRITICAL (always alerts)
+///   - Emergency Siren (`ambulance`): CRITICAL (always alerts)
+///   - Doorbell (`doorbell`): HIGH
+///   - Dog Barking (`dog_bark`): MEDIUM
+///   - Vehicle Horn (`car_horn`): LOW (suppressed inside home)
+/// - **ROAD MODE**:
+///   - Emergency Siren (`ambulance`): CRITICAL (always alerts)
+///   - Vehicle Horn (`car_horn`): CRITICAL (always alerts)
+///   - Fire Alarm (`fire_alarm`): CRITICAL (always alerts)
+///   - Dog Barking (`dog_bark`): LOW
+///   - Doorbell (`doorbell`): INFO (suppressed on road)
+/// - **OFFICE MODE**:
+///   - Fire Alarm (`fire_alarm`): CRITICAL (always alerts)
+///   - Emergency Siren (`ambulance`): CRITICAL (always alerts)
+///   - Doorbell (`doorbell`): MEDIUM
+///   - Vehicle Horn (`car_horn`): LOW (suppressed inside office)
+///   - Dog Barking (`dog_bark`): INFO (suppressed inside office)
 class ContextDecisionService {
-  String? _lastVibratedSoundId;
-  DateTime? _lastVibratedTime;
-  static const Duration _debounceInterval = Duration(seconds: 4);
+  static const Duration criticalCooldown = Duration(seconds: 3);
+  static const Duration standardCooldown = Duration(seconds: 5);
 
-  /// Evaluate sound classification against context mode and confidence threshold
+  final Map<String, DateTime> _lastVibratedAtBySound = {};
+
+  /// Canonical priority lookup shared across the decision engine and UI.
+  static AlertPriority getPriorityForMode(String soundId, OperatingMode mode) {
+    switch (mode) {
+      case OperatingMode.home:
+        switch (soundId) {
+          case AppConstants.soundFireAlarm:
+            return AlertPriority.critical;
+          case AppConstants.soundAmbulance:
+            return AlertPriority.critical;
+          case AppConstants.soundDoorbell:
+            return AlertPriority.high;
+          case AppConstants.soundDogBark:
+            return AlertPriority.medium;
+          case AppConstants.soundCarHorn:
+            return AlertPriority.low;
+          default:
+            return AlertPriority.info;
+        }
+
+      case OperatingMode.road:
+        switch (soundId) {
+          case AppConstants.soundAmbulance:
+            return AlertPriority.critical;
+          case AppConstants.soundCarHorn:
+            return AlertPriority.critical;
+          case AppConstants.soundFireAlarm:
+            return AlertPriority.critical;
+          case AppConstants.soundDogBark:
+            return AlertPriority.low;
+          case AppConstants.soundDoorbell:
+            return AlertPriority.info;
+          default:
+            return AlertPriority.info;
+        }
+
+      case OperatingMode.office:
+        switch (soundId) {
+          case AppConstants.soundFireAlarm:
+            return AlertPriority.critical;
+          case AppConstants.soundAmbulance:
+            return AlertPriority.critical;
+          case AppConstants.soundDoorbell:
+            return AlertPriority.medium;
+          case AppConstants.soundCarHorn:
+            return AlertPriority.low;
+          case AppConstants.soundDogBark:
+            return AlertPriority.info;
+          default:
+            return AlertPriority.info;
+        }
+    }
+  }
+
+  /// Canonical mode suppression lookup shared across the decision engine and UI.
+  static bool isSuppressedInMode(String soundId, OperatingMode mode) {
+    switch (mode) {
+      case OperatingMode.home:
+        return soundId == AppConstants.soundCarHorn;
+      case OperatingMode.road:
+        return soundId == AppConstants.soundDoorbell;
+      case OperatingMode.office:
+        return soundId == AppConstants.soundDogBark || soundId == AppConstants.soundCarHorn;
+    }
+  }
+
+  /// Evaluate sound classification against context mode and confidence threshold.
   DecisionResult evaluate({
     required String soundId,
     required double confidence,
     required OperatingMode mode,
     required double confidenceThreshold,
     bool isVibrationEnabled = true,
+    AlertPriority? customPriorityOverride,
   }) {
-    // 1. Check confidence threshold
+    AppLogger.context('Current mode: ${mode.displayName} (evaluating $soundId @ ${(confidence * 100).toStringAsFixed(1)}%).');
+
+    // 1. Confidence threshold gating
     if (confidence < confidenceThreshold) {
       return DecisionResult(
         soundId: soundId,
@@ -61,38 +142,36 @@ class ContextDecisionService {
       );
     }
 
-    // 2. Compute Context-Aware Priority
-    final priority = _computePriority(soundId, mode);
+    // 2. Compute context-aware priority (respects user-configured priority for custom sounds)
+    final isCustomSound = customPriorityOverride != null;
+    final priority = customPriorityOverride ?? getPriorityForMode(soundId, mode);
+    AppLogger.priority('Alert priority: ${priority.displayName.toUpperCase()} for $soundId in ${mode.displayName}.');
 
-    // 3. Determine Mode-Specific Filtering
-    final isSuppressedInContext = _isSuppressedInMode(soundId, mode);
+    // 3. Context filtering (CRITICAL alerts and user custom alerts are never suppressed)
+    final isSuppressedInContext =
+        !isCustomSound && isSuppressedInMode(soundId, mode) && priority != AlertPriority.critical;
 
-    // 4. Check for repetitive vibration fatigue (debounce window)
+    // 4. Per-sound cooldown to prevent duplicate alerts without blocking other categories
     final now = DateTime.now();
-    bool isWithinDebounceWindow = false;
-    if (_lastVibratedSoundId == soundId && _lastVibratedTime != null) {
-      if (now.difference(_lastVibratedTime!) < _debounceInterval) {
-        isWithinDebounceWindow = true;
-      }
-    }
+    final cooldown = priority == AlertPriority.critical ? criticalCooldown : standardCooldown;
+    final lastTime = _lastVibratedAtBySound[soundId];
+    final bool isWithinCooldown = lastTime != null && now.difference(lastTime) < cooldown;
 
-    // Determine alert and vibration eligibility
     final bool shouldAlert = !isSuppressedInContext || priority == AlertPriority.critical;
     final bool shouldVibrate = isVibrationEnabled &&
         shouldAlert &&
-        !isWithinDebounceWindow &&
+        !isWithinCooldown &&
         priority != AlertPriority.info;
 
     if (shouldVibrate) {
-      _lastVibratedSoundId = soundId;
-      _lastVibratedTime = now;
+      _lastVibratedAtBySound[soundId] = now;
     }
 
     String reason;
     if (isSuppressedInContext) {
-      reason = 'Sound $soundId suppressed in ${mode.displayName} to avoid unnecessary distraction';
-    } else if (isWithinDebounceWindow) {
-      reason = 'Continuous $soundId detected (vibration debounced to prevent tactile fatigue)';
+      reason = 'Sound $soundId suppressed in ${mode.displayName} to avoid distraction';
+    } else if (isWithinCooldown) {
+      reason = 'Continuous $soundId detected (cooldown active to prevent duplicate vibration)';
     } else {
       reason = 'Alert triggered with ${priority.displayName} priority in ${mode.displayName}';
     }
@@ -102,82 +181,12 @@ class ContextDecisionService {
       priority: priority,
       shouldAlert: shouldAlert,
       shouldVibrate: shouldVibrate,
+      isDebounced: isWithinCooldown,
       reason: reason,
     );
   }
 
-  /// Calculates priority mapping based on operating mode
-  AlertPriority _computePriority(String soundId, OperatingMode mode) {
-    switch (mode) {
-      case OperatingMode.home:
-        switch (soundId) {
-          case AppConstants.soundFireAlarm:
-            return AlertPriority.critical;
-          case AppConstants.soundAmbulance:
-            return AlertPriority.critical;
-          case AppConstants.soundDoorbell:
-            return AlertPriority.high; // Prioritized in Home
-          case AppConstants.soundDogBark:
-            return AlertPriority.medium;
-          case AppConstants.soundCarHorn:
-            return AlertPriority.low; // Demoted inside Home
-          default:
-            return AlertPriority.info;
-        }
-
-      case OperatingMode.road:
-        switch (soundId) {
-          case AppConstants.soundAmbulance:
-            return AlertPriority.critical; // Critical traffic warning
-          case AppConstants.soundCarHorn:
-            return AlertPriority.critical; // Critical hazard alert
-          case AppConstants.soundFireAlarm:
-            return AlertPriority.critical;
-          case AppConstants.soundDogBark:
-            return AlertPriority.low;
-          case AppConstants.soundDoorbell:
-            return AlertPriority.info; // Irrelevant on road
-          default:
-            return AlertPriority.info;
-        }
-
-      case OperatingMode.office:
-        switch (soundId) {
-          case AppConstants.soundFireAlarm:
-            return AlertPriority.critical;
-          case AppConstants.soundAmbulance:
-            return AlertPriority.critical;
-          case AppConstants.soundDoorbell:
-            return AlertPriority.medium; // Office meeting room / visitor chime
-          case AppConstants.soundCarHorn:
-            return AlertPriority.low; // Demoted inside Office
-          case AppConstants.soundDogBark:
-            return AlertPriority.info; // Suppressed inside Office
-          default:
-            return AlertPriority.info;
-        }
-    }
-  }
-
-  /// Determines if a sound category should be filtered/suppressed in a given mode
-  bool _isSuppressedInMode(String soundId, OperatingMode mode) {
-    switch (mode) {
-      case OperatingMode.home:
-        // Do not vibrate for distant car horns inside the home
-        return soundId == AppConstants.soundCarHorn;
-
-      case OperatingMode.road:
-        // Do not vibrate for indoor doorbells while navigating traffic
-        return soundId == AppConstants.soundDoorbell;
-
-      case OperatingMode.office:
-        // Do not vibrate for outdoor barking or car horns during workplace focus
-        return soundId == AppConstants.soundDogBark || soundId == AppConstants.soundCarHorn;
-    }
-  }
-
   void resetHistory() {
-    _lastVibratedSoundId = null;
-    _lastVibratedTime = null;
+    _lastVibratedAtBySound.clear();
   }
 }

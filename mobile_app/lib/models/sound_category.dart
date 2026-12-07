@@ -71,10 +71,11 @@ enum AlertPriority {
   }
 }
 
-/// Metadata definition for environmental sound categories recognized by the system.
+/// Metadata definition for environmental sound categories supported by the dataset and model.
 class SoundCategory {
   final String id;
   final String label;
+  final String category;
   final String description;
   final IconData icon;
   final AlertPriority defaultPriority;
@@ -82,6 +83,7 @@ class SoundCategory {
   const SoundCategory({
     required this.id,
     required this.label,
+    required this.category,
     required this.description,
     required this.icon,
     required this.defaultPriority,
@@ -89,24 +91,27 @@ class SoundCategory {
 
   static const SoundCategory ambulance = SoundCategory(
     id: 'ambulance',
-    label: 'Ambulance Siren',
-    description: 'Emergency vehicle acoustic siren warning.',
+    label: 'Emergency Siren',
+    category: 'EMERGENCY',
+    description: 'Emergency vehicle acoustic siren warning (ambulance, police, fire truck).',
     icon: Icons.emergency_rounded,
     defaultPriority: AlertPriority.critical,
   );
 
   static const SoundCategory fireAlarm = SoundCategory(
     id: 'fire_alarm',
-    label: 'Fire Alarm',
-    description: 'High-pitch building smoke/fire evacuation alarm.',
+    label: 'FIRE ALARM',
+    category: 'EMERGENCY',
+    description: 'High-pitch building fire or smoke evacuation alarm.',
     icon: Icons.local_fire_department_rounded,
     defaultPriority: AlertPriority.critical,
   );
 
   static const SoundCategory carHorn = SoundCategory(
     id: 'car_horn',
-    label: 'Car Horn',
-    description: 'Automotive horn blare alerting nearby pedestrians.',
+    label: 'Vehicle Horn',
+    category: 'TRAFFIC',
+    description: 'Automotive or truck horn blare alerting nearby pedestrians.',
     icon: Icons.volume_up_rounded,
     defaultPriority: AlertPriority.high,
   );
@@ -114,6 +119,7 @@ class SoundCategory {
   static const SoundCategory doorbell = SoundCategory(
     id: 'doorbell',
     label: 'Doorbell',
+    category: 'HOME',
     description: 'Residential or office entrance chime.',
     icon: Icons.doorbell_rounded,
     defaultPriority: AlertPriority.medium,
@@ -122,6 +128,7 @@ class SoundCategory {
   static const SoundCategory dogBark = SoundCategory(
     id: 'dog_bark',
     label: 'Dog Barking',
+    category: 'AWARENESS',
     description: 'Canine vocalization or nearby guard alert.',
     icon: Icons.pets_rounded,
     defaultPriority: AlertPriority.low,
@@ -130,6 +137,7 @@ class SoundCategory {
   static const SoundCategory other = SoundCategory(
     id: 'other',
     label: 'Environmental / Background',
+    category: 'AMBIENT',
     description: 'Ambient background noise or unrecognized sound.',
     icon: Icons.graphic_eq_rounded,
     defaultPriority: AlertPriority.info,
@@ -144,8 +152,17 @@ class SoundCategory {
     'other': other,
   };
 
+  static final Map<String, SoundCategory> _customCategories = {};
+
+  static void setCustomCategories(Iterable<SoundCategory> custom) {
+    _customCategories
+      ..clear()
+      ..addEntries(custom.map((c) => MapEntry(c.id, c)));
+  }
+
+  static void clearCustomCategories() => _customCategories.clear();
+
   static SoundCategory get(String id) {
-    return all[id] ?? other;
+    return all[id] ?? _customCategories[id] ?? other;
   }
 }
-

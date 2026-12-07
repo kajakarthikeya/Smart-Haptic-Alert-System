@@ -14,16 +14,19 @@ class ModeSelector extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: OperatingMode.values.map((mode) {
-        final isSelected = mode == currentMode;
-        return Expanded(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4.0),
-            child: _buildModeCard(context, mode, isSelected),
-          ),
-        );
-      }).toList(),
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: OperatingMode.values.map((mode) {
+          final isSelected = mode == currentMode;
+          return Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4.0),
+              child: _buildModeCard(context, mode, isSelected),
+            ),
+          );
+        }).toList(),
+      ),
     );
   }
 
@@ -67,12 +70,15 @@ class ModeSelector extends StatelessWidget {
               color: isSelected ? selectedBorder : (isDark ? Colors.grey[400] : Colors.grey[600]),
             ),
             const SizedBox(height: 6),
-            Text(
-              mode.displayName.replaceAll(' Mode', ''),
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
-                color: isSelected ? selectedBorder : (isDark ? Colors.white : Colors.black87),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                mode.displayName.replaceAll(' Mode', ''),
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+                  color: isSelected ? selectedBorder : (isDark ? Colors.white : Colors.black87),
+                ),
               ),
             ),
             const SizedBox(height: 4),
@@ -84,13 +90,16 @@ class ModeSelector extends StatelessWidget {
                     : (isDark ? Colors.black26 : Colors.grey[200]),
                 borderRadius: BorderRadius.circular(8),
               ),
-              child: Text(
-                isSelected ? 'ACTIVE' : 'SELECT',
-                style: TextStyle(
-                  fontSize: 9,
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: 0.5,
-                  color: isSelected ? selectedBorder : Colors.grey[500],
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  isSelected ? 'ACTIVE' : 'SELECT',
+                  style: TextStyle(
+                    fontSize: 9,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 0.5,
+                    color: isSelected ? selectedBorder : Colors.grey[500],
+                  ),
                 ),
               ),
             ),

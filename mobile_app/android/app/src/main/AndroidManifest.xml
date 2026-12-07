@@ -1,7 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Smartphone Microphone Audio Capture Permissions -->
+    <!-- Smartphone Microphone Audio Capture Permission (read-only; never modifies system audio/ringer) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <!-- Smartphone Built-in Vibration Motor Permissions -->
     <uses-permission android:name="android.permission.VIBRATE" />

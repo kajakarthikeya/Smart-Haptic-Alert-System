@@ -1,7 +1,8 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+import 'package:permission_handler/permission_handler.dart';
+import '../utils/app_logger.dart';
 
 /// Top-level callback for FlutterForegroundTask
 @pragma('vm:entry-point')
@@ -13,7 +14,7 @@ void startCallback() {
 class BackgroundAudioTaskHandler extends TaskHandler {
   @override
   Future<void> onStart(DateTime timestamp, TaskStarter starter) async {
-    debugPrint('BackgroundAudioTaskHandler: Foreground service started.');
+    AppLogger.lifecycle('BackgroundAudioTaskHandler started.');
   }
 
   @override
@@ -21,7 +22,7 @@ class BackgroundAudioTaskHandler extends TaskHandler {
 
   @override
   Future<void> onDestroy(DateTime timestamp, bool isTimeout) async {
-    debugPrint('BackgroundAudioTaskHandler: Foreground service destroyed.');
+    AppLogger.lifecycle('BackgroundAudioTaskHandler destroyed (isTimeout=$isTimeout).');
   }
 
   @override
@@ -55,8 +56,10 @@ class BackgroundMonitoringService {
           channelName: 'Sound Monitoring Service',
           channelDescription:
               'Persistent notification for continuous environmental sound recognition and haptic alerts.',
-          channelImportance: NotificationChannelImportance.LOW,
-          priority: NotificationPriority.LOW,
+          channelImportance: NotificationChannelImportance.DEFAULT,
+          priority: NotificationPriority.DEFAULT,
+          playSound: false,
+          enableVibration: false,
         ),
         iosNotificationOptions: const IOSNotificationOptions(
           showNotification: true,
@@ -72,9 +75,21 @@ class BackgroundMonitoringService {
       );
       _isInitialized = true;
     } catch (e) {
-      debugPrint('BackgroundMonitoringService: init exception (fallback enabled): $e');
+      AppLogger.lifecycle('BackgroundMonitoringService init fallback: $e');
       _isInitialized = true;
     }
+  }
+
+  /// Ensure Android 13+ notification permission is requested when available.
+  Future<void> _ensureNotificationPermission() async {
+    try {
+      final status = await Permission.notification.status;
+      if (!status.isGranted) {
+        await Permission.notification.request();
+      }
+    } on MissingPluginException {
+      // Headless unit test environment
+    } catch (_) {}
   }
 
   /// Start persistent Android foreground service with microphone privileges
@@ -82,6 +97,8 @@ class BackgroundMonitoringService {
     if (!_isInitialized) {
       await initialize();
     }
+
+    await _ensureNotificationPermission();
 
     try {
       final running = await FlutterForegroundTask.isRunningService;
@@ -98,14 +115,14 @@ class BackgroundMonitoringService {
       );
 
       _isBackgroundServiceActive = result is ServiceRequestSuccess;
+      AppLogger.lifecycle('Foreground service started=$_isBackgroundServiceActive.');
       return _isBackgroundServiceActive;
     } on MissingPluginException catch (e) {
-      debugPrint('BackgroundMonitoringService: MissingPluginException in test: $e');
+      AppLogger.lifecycle('MissingPluginException in test (foreground service): $e');
       _isBackgroundServiceActive = true;
       return true;
     } catch (e) {
-      debugPrint('BackgroundMonitoringService: startForegroundService exception: $e');
-      // In unit test or non-Android environments, mark active in emulation
+      AppLogger.lifecycle('startForegroundService fallback: $e');
       _isBackgroundServiceActive = true;
       return true;
     }
@@ -131,8 +148,9 @@ class BackgroundMonitoringService {
       if (running) {
         await FlutterForegroundTask.stopService();
       }
+      AppLogger.lifecycle('Foreground service stopped.');
     } catch (e) {
-      debugPrint('BackgroundMonitoringService: stopForegroundService exception: $e');
+      AppLogger.lifecycle('stopForegroundService exception: $e');
     } finally {
       _isBackgroundServiceActive = false;
     }
