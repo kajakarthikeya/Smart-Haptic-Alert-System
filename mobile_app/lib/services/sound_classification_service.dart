@@ -76,6 +76,7 @@ class SoundClassificationService {
     for (final k in AppConstants.targetClasses) k: 0,
   };
   final Map<String, CustomSoundAlert> _customAlerts = {};
+  String? _lastTopClass;
 
   void setCustomAlerts(List<CustomSoundAlert> alerts) {
     _customAlerts
@@ -112,9 +113,11 @@ class SoundClassificationService {
 
   static const List<_YamnetClassWeight> _carHornWeights = [
     _YamnetClassWeight(302, 1.00), // Vehicle horn, car horn, honking
-    _YamnetClassWeight(303, 0.95), // Toot
+    _YamnetClassWeight(303, 0.98), // Toot
+    _YamnetClassWeight(102, 0.95), // Honk
     _YamnetClassWeight(312, 0.95), // Air horn, truck horn
     _YamnetClassWeight(325, 0.85), // Train horn
+    _YamnetClassWeight(304, 0.85), // Car alarm
   ];
 
   static const List<_YamnetClassWeight> _doorbellWeights = [
@@ -329,14 +332,18 @@ class SoundClassificationService {
     }
 
     // Reject weak detections below acoustic noise floor.
-    // Dog barks are short impulsive bursts inside a 0.975s window, so allow 0.18 floor.
+    // Transient bursts (dog barks, car horns, doorbells) in a 0.975s window naturally
+    // score lower when brief, so allow 0.18 floor on acoustic burst categories.
     final customMatch = _customAlerts[topClass];
     final isEmergencyCandidate = topClass == AppConstants.soundFireAlarm ||
         topClass == AppConstants.soundAmbulance ||
         customMatch?.priority == AlertPriority.critical;
+    final bool isTransientClass = topClass == AppConstants.soundDogBark ||
+        topClass == AppConstants.soundCarHorn ||
+        topClass == AppConstants.soundDoorbell;
     final double minNoiseFloor = isEmergencyCandidate
         ? 0.22
-        : (topClass == AppConstants.soundDogBark ? 0.18 : 0.24);
+        : (isTransientClass ? 0.18 : 0.22);
     if (topRawScore < minNoiseFloor) {
       topClass = AppConstants.soundOther;
       topRawScore = 0.0;
@@ -344,8 +351,8 @@ class SoundClassificationService {
         (topOverallLabel == _labelAt(_idxSilence) ||
             topOverallLabel == _labelAt(_idxSpeech) ||
             topOverallLabel == _labelAt(_idxMusic)) &&
-        topOverallProb > 0.80 &&
-        topRawScore < 0.28) {
+        topOverallProb > 0.82 &&
+        topRawScore < 0.26) {
       AppLogger.classification(
         'Suppressed weak "$topClass" (${(topRawScore * 100).toStringAsFixed(1)}%) under dominant "$topOverallLabel" (${(topOverallProb * 100).toStringAsFixed(1)}%).',
       );
@@ -353,9 +360,11 @@ class SoundClassificationService {
       topRawScore = 0.0;
     }
 
-    // 3. Temporal smoothing & consecutive prediction tracking
-    const double riseFactor = 0.78;
-    const double decayFactor = 0.42;
+    // 3. Fast-adapting temporal smoothing so continuous sound switches respond immediately
+    final bool isClassTransition =
+        topClass != AppConstants.soundOther && _lastTopClass != null && _lastTopClass != topClass;
+    final double riseFactor = isClassTransition ? 0.92 : 0.84;
+    final double decayFactor = isClassTransition ? 0.78 : 0.62;
     final trackedIds = <String>[
       ...AppConstants.targetClasses,
       ..._customAlerts.keys,
@@ -367,11 +376,14 @@ class SoundClassificationService {
       final smoothed = (factor * currentScore) + ((1.0 - factor) * prevSmoothed);
       _smoothedScores[soundId] = smoothed;
 
-      if (soundId == topClass && currentScore >= 0.28) {
+      if (soundId == topClass && currentScore >= 0.24) {
         _consecutiveCounts[soundId] = (_consecutiveCounts[soundId] ?? 0) + 1;
       } else {
         _consecutiveCounts[soundId] = math.max(0, (_consecutiveCounts[soundId] ?? 0) - 1);
       }
+    }
+    if (topClass != AppConstants.soundOther) {
+      _lastTopClass = topClass;
     }
 
     final double topSmoothedScore = topClass == AppConstants.soundOther
@@ -451,6 +463,30 @@ class SoundClassificationService {
       }
     }
 
+    // Car horn co-occurrence boost: when a horn cue (302/303/102/312/304) appears
+    // alongside road/vehicle context (294/300/301) and NOT a fire alarm, boost car_horn
+    // so short/distant honks aren't drowned out by generic Vehicle labels.
+    if (maxFireIndicator < 0.16) {
+      final hornCue = [
+        probs.length > 302 ? probs[302] : 0.0,
+        probs.length > 303 ? probs[303] : 0.0,
+        probs.length > 102 ? probs[102] : 0.0,
+        probs.length > 312 ? probs[312] : 0.0,
+        probs.length > 304 ? probs[304] : 0.0,
+      ].reduce(math.max);
+      final vehicleCtx = [
+        probs.length > 300 ? probs[300] : 0.0,
+        probs.length > 301 ? probs[301] : 0.0,
+        probs.length > 294 ? probs[294] : 0.0,
+      ].reduce(math.max);
+      if (hornCue >= 0.12 && vehicleCtx >= 0.12) {
+        final boostedHorn = (hornCue + 0.45 * vehicleCtx).clamp(0.0, 1.0);
+        if (boostedHorn > (scores[AppConstants.soundCarHorn] ?? 0.0)) {
+          scores[AppConstants.soundCarHorn] = boostedHorn;
+        }
+      }
+    }
+
     // Include user-configured custom sound alerts mapped directly to YAMNet indices
     for (final custom in _customAlerts.values) {
       if (custom.enabled && custom.yamnetIndex >= 0 && custom.yamnetIndex < probs.length) {
@@ -527,6 +563,7 @@ class SoundClassificationService {
 
   /// Reset temporal smoothing history
   void resetHistory() {
+    _lastTopClass = null;
     for (final key in _smoothedScores.keys.toList()) {
       _smoothedScores[key] = 0.0;
       _consecutiveCounts[key] = 0;

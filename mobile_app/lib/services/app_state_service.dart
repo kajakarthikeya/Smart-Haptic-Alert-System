@@ -205,10 +205,16 @@ class AppStateService extends ChangeNotifier with WidgetsBindingObserver {
         return;
       }
 
-      // Transient impulsive sounds (like a single 200ms dog bark in a 1s frame)
-      // naturally produce slightly lower frame-averaged YAMNet scores than sustained sirens.
-      final double effectiveThreshold = result.soundId == AppConstants.soundDogBark
-          ? math.max(0.28, _confidenceThreshold - 0.12)
+      // Transient impulsive/burst sounds (dog bark, car horn, doorbell, or custom alerts)
+      // naturally produce lower frame-averaged YAMNet probabilities in a 0.975s window,
+      // so relax their threshold relative to sustained alarms.
+      final customAlert = _findCustomAlert(result.soundId);
+      final bool isBurstSound = result.soundId == AppConstants.soundDogBark ||
+          result.soundId == AppConstants.soundCarHorn ||
+          result.soundId == AppConstants.soundDoorbell ||
+          customAlert != null;
+      final double effectiveThreshold = isBurstSound
+          ? math.max(0.26, _confidenceThreshold - 0.15)
           : _confidenceThreshold;
 
       final effectiveConfidence = math.max(result.smoothedConfidence, result.confidence);
@@ -219,29 +225,7 @@ class AppStateService extends ChangeNotifier with WidgetsBindingObserver {
         return;
       }
 
-      // 3. Stability validation:
-      //    - Emergency categories (fire_alarm, ambulance) trigger immediately when confident.
-      //    - Impulsive transient sounds (dog_bark, doorbell, car_horn) trigger immediately
-      //      when raw confidence meets effectiveThreshold (so single barks/honks aren't missed);
-      //      otherwise require consecutive confirmation.
-      final customAlert = _findCustomAlert(result.soundId);
-      final isEmergency = result.soundId == AppConstants.soundFireAlarm ||
-          result.soundId == AppConstants.soundAmbulance ||
-          customAlert?.priority == AlertPriority.critical;
-      final isTransientBurst = result.soundId == AppConstants.soundDogBark ||
-          result.soundId == AppConstants.soundDoorbell ||
-          result.soundId == AppConstants.soundCarHorn ||
-          customAlert != null;
-      if (!isEmergency &&
-          result.consecutiveDetections < 2 &&
-          !(isTransientBurst && result.confidence >= effectiveThreshold)) {
-        AppLogger.classification(
-          'Awaiting consecutive confirmation for ${result.soundId} (consecutive=${result.consecutiveDetections}, conf=${(result.confidence * 100).toStringAsFixed(1)}%).',
-        );
-        return;
-      }
-
-      // 4. Feed detection into Context-Aware Decision Engine & Trigger VibrationManager
+      // 3. Immediate detection on confident frames so continuous sound switches trigger at once
       await processDetection(
         soundId: result.soundId,
         confidence: effectiveConfidence,
@@ -486,8 +470,15 @@ class AppStateService extends ChangeNotifier with WidgetsBindingObserver {
 
     if (!decision.shouldAlert) return;
 
+    // Never overwrite the active Dashboard card with a fake "No Vibration" status
+    // merely because a continuous sound re-triggered inside cooldown debounce.
+    if (decision.isDebounced) {
+      return;
+    }
+
     // Trigger physical vibration via centralized VibrationManager and record ACTUAL outcome
     bool actuallyVibrated = false;
+    bool deferredByActiveMotor = false;
     if (decision.shouldVibrate) {
       final vibResult = await hapticService.vibrateForSound(
         soundId,
@@ -497,8 +488,14 @@ class AppStateService extends ChangeNotifier with WidgetsBindingObserver {
       );
       actuallyVibrated = vibResult.success;
       if (!actuallyVibrated) {
-        AppLogger.vibration('Detection vibration failed for $soundId: ${vibResult.message}');
+        deferredByActiveMotor = vibResult.message.contains('deferred') ||
+            vibResult.message.contains('cooldown');
+        AppLogger.vibration('Detection vibration skipped for $soundId: ${vibResult.message}');
       }
+    }
+
+    if (deferredByActiveMotor) {
+      return;
     }
 
     final detection = SoundDetection.fromClassification(

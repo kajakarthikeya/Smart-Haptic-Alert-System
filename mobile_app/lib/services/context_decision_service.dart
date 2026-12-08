@@ -49,10 +49,11 @@ class DecisionResult {
 ///   - Vehicle Horn (`car_horn`): LOW (suppressed inside office)
 ///   - Dog Barking (`dog_bark`): INFO (suppressed inside office)
 class ContextDecisionService {
-  static const Duration criticalCooldown = Duration(seconds: 3);
-  static const Duration standardCooldown = Duration(seconds: 5);
+  static const Duration criticalCooldown = Duration(milliseconds: 1200);
+  static const Duration standardCooldown = Duration(milliseconds: 1500);
 
   final Map<String, DateTime> _lastVibratedAtBySound = {};
+  String? _lastEvaluatedSoundId;
 
   /// Canonical priority lookup shared across the decision engine and UI.
   static AlertPriority getPriorityForMode(String soundId, OperatingMode mode) {
@@ -151,7 +152,14 @@ class ContextDecisionService {
     final isSuppressedInContext =
         !isCustomSound && isSuppressedInMode(soundId, mode) && priority != AlertPriority.critical;
 
-    // 4. Per-sound cooldown to prevent duplicate alerts without blocking other categories
+    // 4. Per-sound cooldown to prevent duplicate alerts without blocking sound changes.
+    // Whenever the detected sound switches to a different category, clear previous
+    // cooldowns so continuous sound changes generate immediate vibration feedback.
+    if (_lastEvaluatedSoundId != null && _lastEvaluatedSoundId != soundId) {
+      _lastVibratedAtBySound.remove(soundId);
+      _lastVibratedAtBySound.remove(_lastEvaluatedSoundId);
+    }
+
     final now = DateTime.now();
     final cooldown = priority == AlertPriority.critical ? criticalCooldown : standardCooldown;
     final lastTime = _lastVibratedAtBySound[soundId];
@@ -165,6 +173,7 @@ class ContextDecisionService {
 
     if (shouldVibrate) {
       _lastVibratedAtBySound[soundId] = now;
+      _lastEvaluatedSoundId = soundId;
     }
 
     String reason;
@@ -188,5 +197,6 @@ class ContextDecisionService {
 
   void resetHistory() {
     _lastVibratedAtBySound.clear();
+    _lastEvaluatedSoundId = null;
   }
 }

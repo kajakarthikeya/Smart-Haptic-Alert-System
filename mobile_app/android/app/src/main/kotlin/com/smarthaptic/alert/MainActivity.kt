@@ -84,8 +84,6 @@ class MainActivity : FlutterActivity() {
                 val isCritical = call.argument<Boolean>("isCritical") ?: false
 
                 try {
-                    vibrator.cancel()
-
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         val hasAmp = vibrator.hasAmplitudeControl()
                         val effect = if (hasAmp && rawAmplitudes != null && rawAmplitudes.size == timings.size) {
@@ -100,6 +98,7 @@ class MainActivity : FlutterActivity() {
 
                         vibrateWithAttributes(vibrator, effect, isCritical)
                     } else {
+                        vibrator.cancel()
                         @Suppress("DEPRECATION")
                         val audioAttrs = AudioAttributes.Builder()
                             .setUsage(
@@ -131,8 +130,6 @@ class MainActivity : FlutterActivity() {
                 val isCritical = call.argument<Boolean>("isCritical") ?: false
 
                 try {
-                    vibrator.cancel()
-
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         val effAmp = if (vibrator.hasAmplitudeControl()) {
                             amplitude
@@ -142,6 +139,7 @@ class MainActivity : FlutterActivity() {
                         val effect = VibrationEffect.createOneShot(durationMs, effAmp)
                         vibrateWithAttributes(vibrator, effect, isCritical)
                     } else {
+                        vibrator.cancel()
                         @Suppress("DEPRECATION")
                         val audioAttrs = AudioAttributes.Builder()
                             .setUsage(

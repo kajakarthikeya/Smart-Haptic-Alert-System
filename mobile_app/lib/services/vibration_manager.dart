@@ -45,8 +45,8 @@ class VibrationManager {
   static const String _keyDurationMultiplier = 'setting_duration_multiplier';
   static const MethodChannel _nativeChannel = MethodChannel('com.smarthaptic.alert/vibration');
 
-  static const Duration defaultCriticalCooldown = Duration(seconds: 3);
-  static const Duration defaultStandardCooldown = Duration(seconds: 5);
+  static const Duration defaultCriticalCooldown = Duration(milliseconds: 1200);
+  static const Duration defaultStandardCooldown = Duration(milliseconds: 1500);
 
   bool _isInitialized = false;
   bool _isEnabled = true;
@@ -62,11 +62,13 @@ class VibrationManager {
   // Active execution state
   bool _isCurrentlyVibrating = false;
   AlertPriority? _activePriority;
+  String? _activeSoundId;
   int _activeOperationId = 0;
   Timer? _completionTimer;
 
   // Per-sound cooldown tracking to prevent uncontrolled duplicate vibrations
   final Map<String, DateTime> _lastVibratedAtBySound = {};
+  String? _lastSoundId;
 
   bool get isInitialized => _isInitialized;
   bool get isEnabled => _isEnabled;
@@ -209,6 +211,12 @@ class VibrationManager {
     final now = DateTime.now();
     final isCritical = effectivePriority == AlertPriority.critical;
 
+    // Switching to a different sound resets cooldown so rapid transitions always vibrate immediately.
+    if (_lastSoundId != null && _lastSoundId != soundId) {
+      _lastVibratedAtBySound.remove(soundId);
+      _lastVibratedAtBySound.remove(_lastSoundId);
+    }
+
     // Cooldown / duplicate suppression (critical alerts use shorter emergency cooldown
     // and are never suppressed by other categories' cooldowns).
     if (!bypassCooldown) {
@@ -227,10 +235,12 @@ class VibrationManager {
       }
     }
 
-    // Priority preemption check if motor is currently busy
+    // Priority preemption check if motor is currently busy.
+    // Whenever a different sound arrives, allow immediate switching so continuous sound
+    // changes generate immediate vibrations; only defer same-sound lower priority repeats.
     if (_isCurrentlyVibrating && _activePriority != null) {
-      // Lower enum index == higher urgency (critical=0, high=1, medium=2, low=3, info=4)
-      if (effectivePriority.index > _activePriority!.index) {
+      final bool isDifferentSound = _activeSoundId != null && _activeSoundId != soundId;
+      if (!isDifferentSound && effectivePriority.index > _activePriority!.index) {
         final msg =
             'Lower priority ${effectivePriority.displayName} ($soundId) deferred because ${_activePriority!.displayName} vibration is active.';
         AppLogger.vibration(msg);
@@ -266,6 +276,7 @@ class VibrationManager {
 
     if (result.success) {
       _lastVibratedAtBySound[soundId] = now;
+      _lastSoundId = soundId;
     }
     return result;
   }
@@ -494,13 +505,11 @@ class VibrationManager {
       );
     }
 
-    // Cancel any previous ongoing pattern safely before starting the new one
-    await cancel();
-
     final opId = ++_activeOperationId;
     final totalMs = VibrationPatterns.totalDurationMs(timings);
     _isCurrentlyVibrating = true;
     _activePriority = priority;
+    _activeSoundId = soundId;
     _lastError = null;
 
     AppLogger.vibration(
@@ -602,6 +611,7 @@ class VibrationManager {
     if (_activeOperationId == opId) {
       _isCurrentlyVibrating = false;
       _activePriority = null;
+      _activeSoundId = null;
       _completionTimer?.cancel();
       _completionTimer = null;
     }
@@ -610,6 +620,7 @@ class VibrationManager {
   /// Reset cooldown tracking (e.g., when monitoring stops or restarts).
   void resetCooldowns() {
     _lastVibratedAtBySound.clear();
+    _lastSoundId = null;
   }
 
   /// Cancel any active vibration immediately without waiting on timers.
@@ -619,7 +630,7 @@ class VibrationManager {
     _completionTimer = null;
     _isCurrentlyVibrating = false;
     _activePriority = null;
-
+    _activeSoundId = null;
     if (_nativeChannelAvailable) {
       try {
         await _nativeChannel.invokeMethod('cancel');

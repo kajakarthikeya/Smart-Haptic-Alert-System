@@ -492,13 +492,13 @@ void main() {
       expect(appState.lastDetection?.vibrationTriggered, isTrue);
 
       // Verify Low and Medium priority custom levels work accurately across modes
-      final customKnock = CustomSoundAlert(
+      const customKnock = CustomSoundAlert(
         id: 'custom_knock',
         name: 'Door Knock',
         yamnetIndex: 353,
         yamnetLabel: 'Knock',
         vibrationPresetId: 'two_taps',
-        vibrationTimings: const [0, 200, 150, 200],
+        vibrationTimings: [0, 200, 150, 200],
         priority: AlertPriority.medium,
       );
       await appState.addCustomSound(customKnock);
@@ -519,6 +519,49 @@ void main() {
       await reloaded.removeCustomSound('custom_knock');
       appState.dispose();
       reloaded.dispose();
+    });
+
+    test('Car Horn YAMNet co-occurrence, continuous sound transitions, and no-false-No-Vibration lockouts', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(const MethodChannel('com.smarthaptic.alert/vibration'), (call) async {
+        if (call.method == 'getCapabilities') {
+          return {'hasVibrator': true, 'hasAmplitudeControl': true, 'hasCustomVibrationsSupport': true, 'sdkInt': 34};
+        }
+        return true;
+      });
+
+      final appState = AppStateService();
+      await appState.initialize();
+      await appState.setOperatingMode(OperatingMode.road);
+
+      // 1. Short/distant car horn with moderate Vehicle horn (302) + Vehicle (294) + Motor vehicle (300)
+      final hornProbs = List<double>.filled(521, 0.0);
+      hornProbs[294] = 0.35; // Vehicle
+      hornProbs[300] = 0.25; // Motor vehicle (road)
+      hornProbs[302] = 0.22; // Vehicle horn, car horn, honking
+      final hornScores = appState.classificationService.aggregateYamnetScores(hornProbs);
+      expect(hornScores[AppConstants.soundCarHorn]!, greaterThan(0.35));
+
+      // 2. Rapid continuous switching: fire_alarm -> car_horn -> fire_alarm -> duplicate fire_alarm
+      await appState.processDetection(soundId: AppConstants.soundFireAlarm, confidence: 0.85);
+      expect(appState.lastDetection?.soundId, AppConstants.soundFireAlarm);
+      expect(appState.lastDetection?.vibrationTriggered, isTrue);
+
+      // Switch immediately to car_horn (within < 1s): must clear cooldown and vibrate immediately!
+      await appState.processDetection(soundId: AppConstants.soundCarHorn, confidence: 0.72);
+      expect(appState.lastDetection?.soundId, AppConstants.soundCarHorn);
+      expect(appState.lastDetection?.vibrationTriggered, isTrue);
+
+      // Switch immediately back to fire_alarm: must vibrate immediately!
+      await appState.processDetection(soundId: AppConstants.soundFireAlarm, confidence: 0.90);
+      expect(appState.lastDetection?.soundId, AppConstants.soundFireAlarm);
+      expect(appState.lastDetection?.vibrationTriggered, isTrue);
+
+      // Repeat exact same fire_alarm within cooldown: must NOT overwrite card with "No Vibration"
+      await appState.processDetection(soundId: AppConstants.soundFireAlarm, confidence: 0.91);
+      expect(appState.lastDetection?.vibrationTriggered, isTrue);
+
+      appState.dispose();
     });
   });
 }

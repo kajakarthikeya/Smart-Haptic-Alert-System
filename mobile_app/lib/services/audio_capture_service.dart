@@ -38,8 +38,8 @@ class AudioCaptureService {
   AudioCaptureService({
     AudioRecorder? recorder,
     AudioPreprocessingService? preprocessing,
-    int windowSize = 16000,
-    int hopSize = 8000,
+    int windowSize = 15600,
+    int hopSize = 4000,
   })  : _recorder = recorder,
         _preprocessing = preprocessing ?? AudioPreprocessingService(),
         _slidingBuffer = SlidingAudioBuffer(windowSize: windowSize, hopSize: hopSize);
